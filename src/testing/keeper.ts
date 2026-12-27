@@ -14,6 +14,8 @@ export class Keeper {
   readonly pages = new Map<string, { title: string; text: string }>();
   readonly old = new Map<string, string>();
   readonly asked: string[] = [];
+  /** The one key that opens it. */
+  key = KEY;
   /** Statuses to answer the next requests with, before any file. */
   readonly fail: number[] = [];
   /** What an agent is told changed, and what each document has open. */
@@ -31,7 +33,7 @@ export class Keeper {
     this.asked.push(request.url!);
     const answer = (status: number, body: object = {}) => response.writeHead(status, status === 302 ? { location: "/files" } : {}).end(JSON.stringify(body));
     if (this.fail.length) return answer(this.fail.shift()!);
-    if (request.headers.authorization !== `Bearer ${KEY}`) return answer(401);
+    if (request.headers.authorization !== `Bearer ${this.key}`) return answer(401);
     if (pathname === "/api/files" && searchParams.has("folder")) {
       const folder = searchParams.get("folder");
       if (folder === "nowhere") return answer(400);
