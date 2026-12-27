@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { anchorOf, isUnaccepted } from "../anchor.ts";
 import { hashOf, idOf, linesOf, titleOf } from "../markdown.ts";
 import type { MemoryDir, Model, Source } from "../ports.ts";
-import { inPool, StoppedError } from "../pool.ts";
+import { inPool, Saver, StoppedError } from "../pool.ts";
 import type { Disagreement, Doc, Finding, FindingTarget } from "../types.ts";
 import { INDEX_TITLE, renderIndex } from "./index-file.ts";
 import { counts, lint, linksIn, renderLint, type LintReport } from "./lint.ts";
@@ -199,6 +199,7 @@ export class Dream {
   private readonly now: () => Date;
   private readonly onDoc: ((event: DreamDocEvent) => void) | null;
   private readonly stopping: (() => boolean) | undefined;
+  private readonly saver = new Saver();
   private readonly locks = new Map<string, Promise<void>>();
 
   constructor(options: DreamOptions) {
@@ -680,7 +681,7 @@ export class Dream {
   }
 
   private async save(state: DreamState): Promise<void> {
-    await this.memory.write(STATE_FILE, JSON.stringify(state, null, 2));
+    await this.saver.save(() => this.memory.write(STATE_FILE, JSON.stringify(state, null, 2)));
   }
 
   /** One line per run in `log.md`, so a person can see the memory's history at a glance. */

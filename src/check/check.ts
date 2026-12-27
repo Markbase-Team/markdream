@@ -1,5 +1,5 @@
 import { hashOf, titleOf } from "../markdown.ts";
-import { inPool, StoppedError } from "../pool.ts";
+import { inPool, Saver, StoppedError } from "../pool.ts";
 import type { MemoryDir, Model, Source } from "../ports.ts";
 import type { Disagreement } from "../types.ts";
 import { applyReview, catalogOf, compareRequest, oneCorrectionEach, parseCompare, parsePick, pickRequest, reviewRequest, isUpcoming, withAcceptance, type CheckDoc } from "./prompts.ts";
@@ -88,6 +88,7 @@ export class Check {
   private readonly now: () => Date;
   private readonly onDoc: ((event: CheckDocEvent) => void) | null;
   private readonly stopping: (() => boolean) | undefined;
+  private readonly saver = new Saver();
 
   constructor(options: CheckOptions) {
     this.model = options.model;
@@ -182,6 +183,6 @@ export class Check {
   }
 
   private async save(state: CheckState): Promise<void> {
-    await this.dir.write(CHECK_STATE_FILE, JSON.stringify(state, null, 2));
+    await this.saver.save(() => this.dir.write(CHECK_STATE_FILE, JSON.stringify(state, null, 2)));
   }
 }

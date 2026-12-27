@@ -116,7 +116,6 @@ It asks with `Authorization: Bearer <key>`. A list gives `next`, which is `null`
 | `GET {url}/files` | `{files, next}`: every document and dream page it may read. A file is `{id, kind, title, path, opens, updatedAt}`: `kind` is `document` or `page`, a page's `id` is the one the dream gave it, and `opens` is how its text begins |
 | `GET {url}/files/:id` | `{id, kind, title, text, acceptedText?, version, updatedAt, findings?}`. `410`: a person deleted it, and what it said moves to History. `403` or `404`: it may not be read |
 | `GET {url}/files/:id?version=` | The same file with the text it had at that version |
-| `POST {url}/done {run}` | The run has ended: take its result now. `{saved: true}`, or `{saved: false}` to be asked again. A caller that does not have it loses nothing, and asks about the run instead |
 
 An agent also asks these:
 
