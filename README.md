@@ -7,7 +7,7 @@ Point Markdream at a folder of markdown, or at an Obsidian vault. An agent reads
 - **Topic pages for agents.** Every line cites the passage it came from, and code checks that the passage is there.
 - **Where two documents can't both be true**, with the exact words on both sides.
 
-It never changes your documents. It is the engine behind [Markbase](https://markbase.so), which adds the shared workspace: live editing, review and connectors.
+It never changes the documents in your folder. It is the engine behind [Markbase](https://markbase.so), which adds the shared workspace: live editing, review and connectors.
 
 ## Quick start
 
@@ -24,6 +24,7 @@ No API key? Add `--claude-code`: each request then goes through the [Claude Code
 | Command | Options |
 |---|---|
 | `markdream <folder>` | `--limit <dollars>` (default 5), `--exclude <path>`, `--out <dir>` |
+| `markdream markbase [vault]` | `--limit <dollars>`, `--at <address>` (a Markbase of your own), `--sign-out` |
 | `markdream check [folder]` | `--json`, `--strict` (exit 1 when anything is found, for CI), `--max-pairs <n>` (stop after comparing about n pairs; the rest wait for the next run) |
 | `markdream dream [folder]` | `--out <dir>`, `--index-budget <n>`, `--lint` |
 
@@ -56,6 +57,19 @@ export MARKDREAM_AGENT_URL=http://localhost:11434/v1 MARKDREAM_AGENT_MODEL=qwen3
 The price is dollars for a million tokens in and out, and in again from the cache when that is cheaper. It is needed to hold a run to its limit. `MARKDREAM_AGENT_KEY` is the API's key, if it has one. Claude Sonnet is the default, and what the prompts were written for.
 
 `markdream dream` keeps its memory in another form, so it needs a folder of its own (`--out`).
+
+## A vault in Markbase: `markdream markbase`
+
+The same agent, over a vault you own on [markbase.so](https://markbase.so), on your computer and with your model:
+
+```bash
+npm run markdream -- markbase "Team notes"
+```
+
+- **You sign in in the browser** the first time. Markbase gives this computer a key, kept in `~/.markdream/keys.json` where only you can read it. `--sign-out` forgets it, and you can revoke it in Markbase under API keys.
+- **What it finds is saved in the vault.** Its pages go in the dream folder. An outdated passage in a document is corrected as a tracked change, which you can accept or reject.
+- **What it reads:** everything but the Private folder in a vault of your own, and only the Knowledge folder in a team's.
+- **Stopped or cut off,** it loses nothing. Ctrl+C saves what it was through with. After a crash, run it again within a day and it goes on where it was. Until a run is saved, its work is in `~/.markdream/runs/`, and it is deleted then.
 
 ## Only what disagrees: `markdream check`
 
