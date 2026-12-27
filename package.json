@@ -1,0 +1,44 @@
+{
+  "name": "markdream",
+  "version": "0.1.0",
+  "description": "Agent memory from your team's documents, and where those documents disagree.",
+  "type": "module",
+  "license": "Apache-2.0",
+  "private": true,
+  "engines": {
+    "node": ">=22.13"
+  },
+  "bin": {
+    "markdream": "./dist/cli.js"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": "./dist/index.js",
+    "./internal/*": {
+      "types": "./dist/*.d.ts",
+      "default": "./dist/*.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test --experimental-test-coverage --test-coverage-include='src/**' --test-coverage-exclude='src/cli.ts' --test-coverage-exclude='src/testing/**' --test-coverage-exclude='src/models/anthropic.ts' 'test/**/*.test.ts'",
+    "markdream": "node src/cli.ts"
+  },
+  "dependencies": {
+    "@ai-sdk/anthropic": "^4.0.129",
+    "@ai-sdk/openai-compatible": "^3.0.112",
+    "@anthropic-ai/sdk": "^1.20.0",
+    "ai": "^7.1.21",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^26.0.0",
+    "typescript": "^7.0.2",
+    "undici": "^8.14.1"
+  }
+}

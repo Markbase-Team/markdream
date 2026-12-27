@@ -1,0 +1,409 @@
+import assert from "node:assert/strict";
+import { afterEach, beforeEach, describe, it } from "node:test";
+import { VaultAgent, type AgentPage, type AgentResult } from "../src/agent/agent.ts";
+import { MapMemory } from "../src/dream/memory-dir.ts";
+import { ModelAnswerError } from "../src/models/anthropic.ts";
+import { costOf } from "../src/models/prices.ts";
+import type { ToolAnswer } from "../src/ports.ts";
+import { VaultSource } from "../src/sources/vault.ts";
+import { Keeper, KEY } from "../src/testing/keeper.ts";
+import { ScriptedAgent, type Ask, type Turn } from "../src/testing/scripted-agent.ts";
+
+// An agent on a vault that someone else keeps: the model here follows a script,
+// so what is tested is what code lets it do.
+
+interface AgentRun {
+  result: AgentResult;
+  cost: number;
+}
+
+describe("the agent", () => {
+  let t: { keeper: Keeper; url: string };
+  let agent: ScriptedAgent;
+  /** What a run keeps until it ends. */
+  let files: MapMemory;
+  beforeEach(async () => {
+    agent = new ScriptedAgent();
+    files = new MapMemory();
+    const keeper = new Keeper();
+    t = { keeper, url: await keeper.open() };
+  });
+  afterEach(() => t.keeper.close());
+
+  const go = async (limit = 5, onProgress?: (done: number, total: number) => void): Promise<AgentRun> => {
+    let cost = 0;
+    agent.onUsage = (usage) => void (cost += costOf(usage) ?? Infinity);
+    const source = new VaultSource({ url: t.url, key: KEY }, 1);
+    const result = await new VaultAgent({ source, model: agent, files, limit, spent: () => cost, now: () => new Date("2026-12-24T09:00:00.000Z"), ...(onProgress && { onProgress }) }).run();
+    return { result, cost: Number(cost.toFixed(6)) };
+  };
+  /** A new run. */
+  const run = (limit?: number, onProgress?: (done: number, total: number) => void) => {
+    files = new MapMemory();
+    return go(limit, onProgress);
+  };
+  /** A changed document. */
+  const doc = (id: string, text: string, acceptedText?: string) => {
+    t.keeper.documents.set(id, { title: id.toUpperCase(), text, ...(acceptedText === undefined ? {} : { acceptedText }) });
+    t.keeper.changed.push({ id });
+  };
+  const live = (r: AgentRun) => r.result.pages.filter((p): p is Extract<AgentPage, { status: "live" }> => p.status === "live");
+  const refusal = (answers: readonly ToolAnswer[], at = 0) => {
+    assert.equal(answers[at]!.refused, true, answers[at]!.text);
+    return answers[at]!.text;
+  };
+
+  it("makes a page from what changed, and gives what it is through with", async () => {
+    doc("d1", "The trial is 14 days.\n\nOther words.");
+    t.keeper.changed.push({ id: "secret", state: "refused" }, { id: "p0" });
+    t.keeper.pages.set("p0", { title: "Edited", text: "By a person." });
+    agent.scripts = [[
+      () => [["read", { id: "d1" }], ["search", { query: "trial" }]],
+      ({ answers }) => {
+        assert.match(answers[0]!.text, /Cite it as \[D1\]\(d1\)\.\n\nThe trial is 14 days\./);
+        assert.match(answers[1]!.text, /document "D1", id d1, at Knowledge\/D1\.md/);
+        return [["write_page", { slug: "Free Trial", title: "Trial", text: '# Trial\n\nIt is 14 days. [D1](d1): "The trial is 14 days."' }]];
+      },
+      () => [["done", { document: "d1" }]],
+    ]];
+    const progress: number[][] = [];
+    const r = await run(5, (done, total) => void progress.push([done, total]));
+    const [page] = live(r);
+    assert.deepEqual({ ...page, id: "" }, { id: "", status: "live", slug: "free-trial", title: "Trial", text: 'It is 14 days. [D1](d1): "The trial is 14 days."' });
+    assert.deepEqual([...r.result.done].sort(), ["d1", "p0", "secret"]);
+    assert.deepEqual([r.result.failed, r.result.settled, r.result.findings, r.result.endedBy], [[], [], [], null]);
+    assert.equal(r.cost, 0.03);
+    assert.deepEqual(progress.at(-1), [3, 3]);
+    assert.equal(agent.closed, 1);
+    // It is told what is there, and never what it may not read.
+    assert.match(agent.told[0]![0]!, /- edited \| Edited \| p0/);
+    assert.doesNotMatch(agent.told.flat().join(), /secret/);
+  });
+
+  it("does nothing when nothing changed", async () => {
+    const r = await run();
+    assert.deepEqual([r.result.done, agent.told], [[], []]);
+  });
+
+  it("puts nothing on a page that no document says", async () => {
+    doc("d1", "The trial is 14 days.");
+    t.keeper.pages.set("p1", { title: "Notes", text: 'Ask Sam.\n\n- Seats: 5. [D1](d1): "gone"' });
+    const attempts: [string, RegExp][] = [
+      ["The trial is 14 days.", /no citation/],
+      ['It is 30 days. [D1](d1): "30 days"', /"30 days" is not in document d1/],
+      ['It is 14 days. [X](d9): "14 days"', /There is no document d9/],
+      // One of the dream's own pages is no source.
+      ['Ask Sam. [Notes](p1): "Ask Sam."', /There is no document p1/],
+      ["## Empty", /say nothing from a document/],
+    ];
+    agent.scripts = [[
+      () => attempts.map(([text]): Ask => ["write_page", { slug: "x", title: "X", text }]),
+      ({ answers }) => {
+        attempts.forEach(([, why], i) => assert.match(refusal(answers, i), why));
+        return [["write_page", { slug: "...", title: "X", text: "x" }], ["write_page", { page: "d1", slug: "x", title: "X", text: "x" }], ["edit_page", { page: "d1", old: "14", new: "30" }], ["merge_page", { page: "d1", into: "p1" }]];
+      },
+      ({ answers }) => {
+        assert.match(refusal(answers, 0), /slug/);
+        for (const i of [1, 2, 3]) assert.match(refusal(answers, i), /You cannot write a document/);
+        return [];
+      },
+    ]];
+    const r = await run();
+    assert.deepEqual(r.result.pages, []);
+  });
+
+  it("edits a page, keeps a person's lines, and says which lines no longer hold", async () => {
+    doc("d1", "The trial is 14 days.");
+    t.keeper.old.set("0", "The trial is 30 days.");
+    const text = 'Ask Sam first.\n\n- It is 30 days. [D1](d1): "The trial is 30 days."\n- It is 14 days. [D1](d1): "14 days"';
+    t.keeper.pages.set("p1", { title: "Trial", text });
+    const until = '\n\n## History\n- Until 2026-12-24 it was 30 days. [D1](d1): "The trial is 30 days."';
+    const edit = (old: string, next: string): Ask => ["edit_page", { page: "p1", old, new: next }];
+    agent.scripts = [[
+      ({ text }) => {
+        assert.match(text, /Pages that cite it: trial \(p1\)/);
+        return [["read", { id: "p1" }], edit("Ask Sam first.", ""), edit("nowhere", "x"), edit("days", "weeks"), edit("", "x"), edit("- It is 14 days.", "- It is 14 days now.")];
+      },
+      ({ answers }) => {
+        assert.match(answers[0]!.text, /^Page "Trial", name trial, id p1\.\n\nAsk Sam/);
+        assert.match(refusal(answers, 1), /A person wrote this line/);
+        assert.match(refusal(answers, 2), /does not have this passage/);
+        assert.match(refusal(answers, 3), /more than once/);
+        assert.match(refusal(answers, 4), /does not have this passage/);
+        assert.match(answers[5]!.text, /Saved: page p1, name trial\.\nThe documents do not say this any more.*\n- - It is 30 days\./);
+        // Not an old version it has not read, and not above History.
+        return [edit('- It is 30 days. [D1](d1): "The trial is 30 days."\n', ""), edit("now.", `now.`), ["read", { id: "d1", version: "0" }], ["read", { id: "d1", version: "new" }], ["read", { id: "d1", version: "7" }]];
+      },
+      ({ answers }) => {
+        assert.equal(answers[0]!.refused, undefined);
+        assert.match(answers[2]!.text, /as it was at version 0/);
+        assert.match(refusal(answers, 3), /number from the file's history/);
+        assert.match(refusal(answers, 4), /no such file/);
+        return [edit("Ask Sam first.", 'Ask Sam first.\n- It was 30. [D1](d1): "The trial is 30 days."'), edit('"14 days"', `"14 days"${until}`)];
+      },
+      ({ answers }) => {
+        assert.match(refusal(answers, 0), /only a line under History may cite it/);
+        assert.equal(answers[1]!.text, "Saved: page p1, name trial.");
+        return [["read", { id: "d1" }], ["done", { document: "d1" }]];
+      },
+    ]];
+    const [page] = live(await run());
+    assert.deepEqual(page, { id: "p1", status: "live", slug: "trial", title: "Trial", base: text, text: `Ask Sam first.\n\n- It is 14 days now. [D1](d1): "14 days"${until}` });
+  });
+
+  it("gives no page that ends as it was", async () => {
+    doc("d1", "The trial is 14 days.");
+    t.keeper.pages.set("p1", { title: "Trial", text: 'It is 14 days. [D1](d1): "14 days"' });
+    agent.scripts = [[() => [["edit_page", { page: "p1", old: "It is", new: "Now" }], ["edit_page", { page: "p1", old: "Now", new: "It is" }]]]];
+    assert.deepEqual((await run()).result.pages, []);
+  });
+
+  it("says by itself what nobody has accepted yet", async () => {
+    doc("d1", "The trial is 14 days.\n\nSeats: 5.", "The trial is 30 days.\n\nSeats: 5.");
+    agent.scripts = [[
+      () => [["read", { id: "d1" }], ["write_page", { slug: "trial", title: "Trial", text: '- It is 14 days. [D1](d1): "14 days"\n- 5 seats. [D1](d1): "Seats: 5."' }]],
+      ({ answers }) => {
+        assert.match(answers[0]!.text, /nobody has accepted yet/);
+        const id = /page (\S+),/.exec(answers[1]!.text)![1]!;
+        return [["edit_page", { page: id, old: "5 seats", new: "Five seats" }], ["done", { document: "d1" }]];
+      },
+    ]];
+    const [page] = live(await run());
+    assert.equal(page!.text, '- Not accepted yet: the line below.\n- It is 14 days. [D1](d1): "14 days"\n- Five seats. [D1](d1): "Seats: 5."');
+  });
+
+  it("makes no page a person deleted, and none twice", async () => {
+    doc("d1", "The trial is 14 days.");
+    t.keeper.pages.set("p1", { title: "Trial", text: 'x [D1](d1): "14 days"' }).set("p2", { title: "Gone", text: "x" });
+    t.keeper.trashed.add("p2");
+    const make = (slug: string): Ask => ["write_page", { slug, title: "T", text: '14 days. [D1](d1): "14 days"' }];
+    agent.scripts = [[
+      () => [make("trial"), make("gone"), ["read", { id: "p2" }]],
+      ({ answers }) => {
+        assert.match(refusal(answers, 0), /Another page has this name: p1/);
+        assert.match(refusal(answers, 1), /deleted by a person/);
+        assert.match(refusal(answers, 2), /no such file/);
+        return [];
+      },
+    ]];
+    assert.deepEqual((await run()).result.pages, []);
+  });
+
+  it("puts a page away only when nothing on it is lost", async () => {
+    doc("d1", "The trial is 14 days.\n\nSeats: 5.");
+    const pages: [string, string, string][] = [
+      ["p1", "One", 'Ask Sam.\n- 14 days. [D1](d1): "14 days"'],
+      ["p2", "Two", '- 5 seats. [D1](d1): "Seats: 5."'],
+      ["p3", "Three", '- 9 seats. [D1](d1): "Seats: 9."'],
+      ["p4", "Four", '- 8 seats. [D1](d1): "Seats: 8."'],
+    ];
+    for (const [id, title, text] of pages) t.keeper.pages.set(id, { title, text });
+    let made = "";
+    agent.scripts = [[
+      () => [["archive_page", { page: "p1" }], ["merge_page", { page: "p1", into: "p2" }], ["merge_page", { page: "p1", into: "p1" }], ["merge_page", { page: "p1", into: "p9" }], ["archive_page", { page: "p3" }], ["merge_page", { page: "p4", into: "p3" }]],
+      ({ answers }) => {
+        assert.match(refusal(answers, 0), /still has lines that hold:\n- - 14 days.*\n- Ask Sam\./);
+        assert.match(refusal(answers, 1), /does not have these lines yet/);
+        assert.match(refusal(answers, 2), /into itself/);
+        refusal(answers, 3);
+        assert.equal(answers[4]!.text, "Put away.");
+        refusal(answers, 5);
+        return [["write_page", { slug: "all", title: "All", text: 'Ask Sam.\n- 14 days. [D1](d1): "14 days"\n- 5 seats. [D1](d1): "Seats: 5."' }]];
+      },
+      ({ answers }) => {
+        made = /page (\S+),/.exec(answers[0]!.text)![1]!;
+        return [["merge_page", { page: "p1", into: made }], ["merge_page", { page: "p2", into: made }], ["search", { query: "sam seats", kind: "page" }]];
+      },
+      ({ answers }) => {
+        // The one it made is found, the ones it put away are not.
+        assert.match(answers[2]!.text, /^- page "All", id \S+, name all\n- page "Four"[^\n]*$/);
+        return [["write_page", { slug: "every", title: "Every", text: 'Ask Sam.\n- 14 days. [D1](d1): "14 days"\n- 5 seats. [D1](d1): "Seats: 5."' }]];
+      },
+      ({ answers }) => {
+        const every = /page (\S+),/.exec(answers[0]!.text)![1]!;
+        return [["merge_page", { page: "p4", into: every }], ["merge_page", { page: every, into: made }], ["read", { id: "d1" }], ["done", { document: "d1" }]];
+      },
+    ]];
+    const r = await run();
+    const byId = Object.fromEntries(r.result.pages.map((p) => [p.id, p]));
+    assert.deepEqual(Object.keys(byId).sort(), [made, "p1", "p2", "p3", "p4"].sort());
+    assert.deepEqual(byId.p1, { id: "p1", status: "merged", slug: "one", title: "One", into: { id: made, slug: "all" } });
+    assert.equal(byId.p3!.status, "archived");
+    // The page it went into was one of this run's, and is gone.
+    assert.deepEqual(byId.p4, { id: "p4", status: "archived", slug: "four", title: "Four", into: null });
+  });
+
+  it("follows a page through the merges after it", async () => {
+    doc("d1", "Seats: 5.");
+    for (const n of ["One", "Two", "Three"]) t.keeper.pages.set(n, { title: n, text: '- 5 seats. [D1](d1): "Seats: 5."' });
+    agent.scripts = [[() => [["merge_page", { page: "One", into: "Two" }], ["merge_page", { page: "Two", into: "Three" }]]]];
+    assert.deepEqual((await run()).result.pages.map((p) => p.status === "merged" && p.into), [{ id: "Three", slug: "three" }, { id: "Three", slug: "three" }]);
+  });
+
+  it("only reports what is wrong in a document, in words that are there", async () => {
+    doc("d1", "The trial is 30 days.");
+    doc("d2", "The trial is 14 days now.", "Nothing yet.");
+    doc("d3", "A trial takes 14 days.");
+    const base = { a: "d1", b: "d3", verdict: "a_outdated", a_quote: "The trial is 30 days.", b_quote: "A trial takes 14 days.", reason: "D3 is newer.", a_correction: "The trial is 14 days." };
+    agent.scripts = [[
+      () => [["report", { ...base, a_quote: "31 days" }], ["report", { ...base, b_quote: "15 days" }], ["report", { ...base, b: "d1", b_quote: base.a_quote }], ["report", { ...base, b: "p1" }], ["report", base], ["report", { ...base, reason: "Said again." }], ["report", { ...base, b: "d2", b_quote: "14 days now" }]],
+      ({ answers }) => {
+        assert.match(refusal(answers, 0), /a_quote is not in a/);
+        assert.match(refusal(answers, 1), /b_quote is not in b/);
+        assert.match(refusal(answers, 2), /same document/);
+        assert.match(refusal(answers, 3), /not a document you can read/);
+        assert.equal(answers[4]!.text, "Saved.");
+        return [["report", { ...base, b: "d2", b_quote: "14 days now", verdict: "conflicts", a_correction: "The trial is 99 days." }]];
+      },
+      ({ answers }) => {
+        assert.match(answers[0]!.text, /The correction of "D1" was left out/);
+        return [];
+      },
+    ]];
+    const r = await run();
+    const [first, second] = r.result.findings;
+    assert.equal(r.result.findings.length, 2);
+    assert.deepEqual([first!.kind, first!.reason, first!.targets[0]!.newText === undefined, first!.evidence[0]!.id], ["outdated", "Said again.", true, "d3"]);
+    // What it rests on is not accepted, so a person chooses.
+    assert.equal(second!.kind, "conflict");
+    assert.match(second!.reason, /What D2 says is not accepted yet/);
+    assert.deepEqual(r.result.pages, []);
+  });
+
+  it("settles only a disagreement it was shown", async () => {
+    doc("d1", "The trial is 14 days.");
+    t.keeper.findings.set("d1", [{ id: "f1", reason: "They differ.", quote: "14 days", other: { id: "d2", quote: "30 days" } }]);
+    agent.scripts = [[
+      () => [["settle", { finding: "f1" }], ["read", { id: "d1" }], ["settle", { finding: "f1", reason: "Same now." }], ["settle", { finding: "f1", reason: "Again." }]],
+      ({ answers }) => {
+        assert.match(refusal(answers, 0), /No document you read/);
+        assert.match(answers[1]!.text, /Open disagreement f1: They differ\. Here: "14 days"\. In document d2: "30 days"/);
+        return [["done", { document: "d1" }]];
+      },
+    ]];
+    assert.deepEqual((await run()).result.settled, ["f1"]);
+  });
+
+  it("looks around: folders, long files a part at a time, and history", async () => {
+    doc("d1", Array.from({ length: 3000 }, (_, i) => `Line ${i + 1} ${"x".repeat(30)}`).join("\n"));
+    t.keeper.events.push(
+      { kind: "doc.created", at: "2026-12-01T10:00:00.000Z", actor: { name: "Sam" }, fields: { version: 0, text: "y".repeat(600) } },
+      { kind: "doc.edited", at: "2026-12-02T10:00:00.000Z", actor: { name: "Kim" }, fields: { version: 1, gone: "old" } },
+      { kind: "pr.merged", at: "2026-12-03T10:00:00.000Z", actor: { name: "GitHub" }, fields: {} },
+    );
+    agent.scripts = [[
+      () => [["list"], ["list", { after: "f1" }], ["list", { folder: "Knowledge" }], ["list", { folder: "nowhere" }], ["search", { query: "zzz" }], ["read", { id: "d1" }], ["read", { id: "d1", from: 2999 }], ["history", { id: "d1" }], ["history", { id: "d1", before: 3 }], ["history", { id: "d9" }], ["fly"], ["read", { from: "1" }]],
+      ({ answers }) => {
+        const said = answers.map((a) => a.text);
+        assert.equal(said[0], "- Knowledge/\nThere is more: after is f1");
+        assert.equal(said[1], "- Knowledge/");
+        assert.equal(said[2], "Nothing is there.");
+        assert.match(refusal(answers, 3), /could not be listed \(400\)/);
+        assert.equal(said[4], "Nothing was found.");
+        assert.match(said[5]!, / Lines 1 to \d+ of 3000\.\n\nLine 1 /);
+        assert.match(said[6]!, / Lines 2999 to 3000 of 3000\.\n\nLine 2999 x+\nLine 3000 x+$/);
+        assert.match(said[7]!, /^- 2026-12-01T10:00 Sam: doc\.created, version 0\. new: "y{500}…"\n- 2026-12-02T10:00 Kim: doc\.edited, version 1\. removed: "old"\n- 2026-12-03T10:00 GitHub: pr\.merged\nThere is more: before is 3$/);
+        assert.doesNotMatch(said[8]!, /There is more/);
+        refusal(answers, 9);
+        assert.match(refusal(answers, 10), /no such tool/);
+        assert.match(refusal(answers, 11), /input\.from must be integer/);
+        return [];
+      },
+    ]];
+    await run();
+  });
+
+  it("is told of a deleted document, and of what cites it, its own pages too", async () => {
+    doc("d1", "Seats: 5.");
+    t.keeper.pages.set("p1", { title: "Seats", text: 'x [D1](d1): "Seats: 5."' });
+    agent.scripts = [[() => [["read", { id: "d1" }], ["done", { document: "d1" }], ["write_page", { slug: "more", title: "More", text: '5 seats. [D1](d1): "Seats: 5."' }]]]];
+    for (let i = 0; i < 7; i++) t.keeper.changed.push({ id: `gone${i}`, state: "deleted" });
+    t.keeper.changed.push({ id: "gone7", state: "deleted" });
+    agent.scripts[0]!.push(() => [0, 1, 2, 3, 4, 5, 6].map((i): Ask => ["done", { document: `gone${i}` }]));
+    agent.scripts.push([({ text }) => {
+      assert.match(text, /- more \| More \| /);
+      assert.match(text, /Document gone7 was deleted.*\nNo page cites it\./);
+      return [["done", { document: "gone7" }]];
+    }]);
+    const r = await run();
+    assert.equal(r.result.done.length, 9);
+    assert.deepEqual(r.result.failed, []);
+  });
+
+  it("names the pages only while there are not too many", async () => {
+    doc("d1", "x");
+    for (let i = 0; i < 201; i++) t.keeper.pages.set(`p${i}`, { title: `P${i}`, text: "x" });
+    await run();
+    assert.match(agent.told[0]![0]!, /There are 201 pages\. Search for the ones you need\./);
+  });
+
+  it("reminds it once of what it did not finish, and then leaves that for the next run", async () => {
+    doc("d1", "x");
+    doc("d2", "y");
+    agent.scripts = [[() => [["done", { document: "d1" }], ["done", { document: "d9" }], ["read", { id: "d1" }], ["done", { document: "d1" }], ["done", { document: "d1" }]], () => []]];
+    const r = await run();
+    assert.match(agent.told[0]![1]!, /You have not read it\.\nThis is not one of/);
+    assert.match(agent.told[0]![2]!, /You did not call done for d2/);
+    assert.deepEqual([r.result.done, r.result.failed], [["d1"], [{ id: "d2", error: "The dream did not finish with it." }]]);
+  });
+
+  it("stops before it could spend more than its limit, and the next run goes on from there", async () => {
+    for (let i = 0; i < 17; i++) doc(`d${i}`, `x${i}`);
+    agent.tokens = 100_000;
+    const r = await run(2.005);
+    // A dollar a request here, and one more could go over.
+    assert.equal(r.cost, 2);
+    assert.deepEqual([r.result.endedBy, r.result.done.length, r.result.failed], ["limit", 16, []]);
+    const nothing = await run(0.005);
+    assert.deepEqual([nothing.result.endedBy, nothing.result.done, nothing.cost], ["limit", [], 0]);
+  });
+
+  it("does not start on a model whose price is not known", async () => {
+    doc("d1", "x");
+    agent.most = null;
+    await assert.rejects(run(), /What this model costs is not known here/);
+    // Another model answered than the one that was asked: nothing more is spent on it.
+    for (let i = 0; i < 8; i++) doc(`d${i}`, "x");
+    agent.most = 0.01;
+    agent.model = "mystery";
+    assert.equal((await run()).result.endedBy, "limit");
+  });
+
+  it("ends when the model is not there", async () => {
+    for (let i = 0; i < 40; i++) doc(`d${i}`, "x");
+    const down: Turn = () => new ModelAnswerError("The model could not be reached.");
+    agent.scripts = [[down], [() => new ModelAnswerError("The model stopped (refusal).")], [() => [["read", { id: "d16" }], ["done", { document: "d16" }]]], [down], [down]];
+    const r = await run();
+    // The second conversation worked, so it went on. The last three did not.
+    assert.equal(r.result.endedBy, null);
+    assert.deepEqual([...new Set(r.result.failed.map((f) => f.error))], ["The model could not be reached.", "The model stopped (refusal).", "The dream did not finish with it."]);
+    agent.scripts = [[down], [down], [down]];
+    const none = await run();
+    assert.deepEqual([none.result.endedBy, none.result.failed.length, agent.scripts.length], ["model", 24, 0]);
+  });
+
+  it("ends when the vault does", async () => {
+    doc("d1", "x");
+    agent.scripts = [[() => {
+      t.keeper.fail.push(500, 500, 500, 500);
+      return [["read", { id: "d1" }]];
+    }]];
+    await assert.rejects(run(), /could not be reached/);
+    assert.equal(agent.closed, 1);
+  });
+
+  it("goes on where one that was cut off stopped", async () => {
+    for (let i = 0; i < 9; i++) doc(`d${i}`, "Seats: 5.");
+    agent.scripts = [
+      [() => [["write_page", { slug: "seats", title: "Seats", text: '5. [D0](d0): "Seats: 5."' }], ...Array.from({ length: 8 }, (_, i): Ask[] => [["read", { id: `d${i}` }], ["done", { document: `d${i}` }]]).flat()]],
+      [() => new Error("The power went out.")],
+    ];
+    await assert.rejects(run(), /power/);
+    agent.told = [];
+    const r = await go();
+    assert.equal(live(r)[0]!.slug, "seats");
+    assert.deepEqual([r.result.done.length, r.result.failed], [9, []]);
+    // Only the last of them was left.
+    assert.equal(agent.told.length, 1);
+  });
+});

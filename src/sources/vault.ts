@@ -1,0 +1,209 @@
+import { setTimeout as sleep } from "node:timers/promises";
+
+// The vault a run reads, over HTTP. Whoever starts the run says where its
+// files are and gives a key for them, which can only read.
+
+export interface SourceAddress {
+  url: string;
+  key: string;
+}
+
+/** A document a person wrote, or a page the dream did. */
+export interface ListedFile {
+  id: string;
+  kind: "document" | "page";
+}
+
+/** A file as a list, a search or the changes tell of it. */
+export interface FileEntry extends ListedFile {
+  title: string;
+  path: string;
+  /** How it begins. */
+  opens: string;
+  updatedAt: string;
+}
+
+/** A file that changed since the last run. `deleted`: a person deleted it. `refused`: it is not the run's to read any more. */
+export type ChangedFile = (FileEntry & { state: "changed" }) | (ListedFile & { state: "deleted" | "refused" });
+
+/** One of the dream's pages. `deleted`: its file is in the trash. */
+export interface PageEntry extends FileEntry {
+  deleted?: true;
+}
+
+/** A disagreement found on an earlier run that nobody has settled, seen from one of its documents. */
+export interface OpenFinding {
+  id: string;
+  reason: string;
+  quote: string;
+  other: { id: string; quote: string };
+}
+
+/** Something that happened to a file. */
+export interface SourceEvent {
+  kind: string;
+  at: string;
+  actor: { name: string };
+  /** `version`: the number to read the file with as it was then. `text`: the lines that were new. */
+  fields: { version?: number; text?: string; gone?: string };
+}
+
+export interface SourceFile extends ListedFile {
+  title: string;
+  text: string;
+  /** What `text` would say without the changes nobody has accepted yet, when it has any. */
+  acceptedText?: string;
+  /** Names this text, to ask for it again when the file has changed. */
+  version: string;
+  updatedAt: string;
+  /** For a document: what is open about it. */
+  findings?: OpenFinding[];
+}
+
+/** Why a file cannot be read: a person deleted it, or it may not be read (any more). */
+export type Missing = "deleted" | "refused";
+
+/** The source did not answer, or would not. Its message is for the caller. */
+export class SourceError extends Error {}
+
+/** The source would not do what it was asked, whoever asks again. */
+export class SourceRefusal extends SourceError {}
+
+/** The key was good for one run, and that run is over. */
+class KeyOver extends SourceError {}
+
+const TRIES = 4;
+/** Pages that a document is looked for on. */
+const MOST_CITING = 50;
+/** Times a vault is asked to go on saving one result. */
+const DONE_CALLS = 100;
+/** Milliseconds one answer may take. */
+const TIMEOUT_MS = 60_000;
+
+const pathOf = (path: string, query: { [name: string]: string | number | null }) => {
+  const given = Object.entries(query).flatMap(([name, value]) => (value === null ? [] : [[name, String(value)]]));
+  return given.length ? `${path}?${new URLSearchParams(given)}` : path;
+};
+
+/** What an agent sees of a vault: Markbase answers it over HTTP, and FolderVault from files on this computer. */
+export type AgentSource = Pick<VaultSource, "pages" | "changes" | "folder" | "search" | "citing" | "history" | "read"> & {
+  /** A document that `[[slug]]` would open instead of a page of that name, or null. */
+  clashOf?(slug: string): string | null;
+};
+
+export class VaultSource {
+  private readonly at: SourceAddress;
+  /** Before the first of its tries again. Each wait is twice the last. */
+  private readonly retryMs: number;
+
+  constructor(at: SourceAddress, retryMs: number) {
+    this.at = at;
+    this.retryMs = retryMs;
+  }
+
+  /** Every file the run may read. */
+  async list(): Promise<ListedFile[]> {
+    const files: ListedFile[] = [];
+    for await (const part of this.parts<FileEntry>("/files")) files.push(...part);
+    return files;
+  }
+
+  /** Every page of the dream's, the ones in the trash too. */
+  async pages(): Promise<PageEntry[]> {
+    const pages: PageEntry[] = [];
+    for await (const part of this.parts<PageEntry>("/pages")) pages.push(...part);
+    return pages;
+  }
+
+  /** The files that changed since the last run, some at a time. */
+  changes(): AsyncGenerator<ChangedFile[]> {
+    return this.parts<ChangedFile>("/changes");
+  }
+
+  /** What is right inside a folder, one part of it. */
+  async folder(folder: string, after: string | null): Promise<{ folders: string[]; files: FileEntry[]; next: string | null }> {
+    return this.answer(await this.get(pathOf("/files", { folder, after })), "listed");
+  }
+
+  /** The files closest to some words, closest first. */
+  async search(query: string, kind: "document" | "page" | null, limit: number): Promise<FileEntry[]> {
+    const response = await this.get("/search", { query, limit, ...(kind && { kind }) });
+    return (await this.answer<{ files: FileEntry[] }>(response, "searched")).files;
+  }
+
+  /** The dream's pages that cite a document. */
+  async citing(docId: string): Promise<ListedFile[]> {
+    return this.search(docId, "page", MOST_CITING);
+  }
+
+  /** What happened to a file, oldest first. `older` is where to go on for what came before. Null when it may not be read. */
+  async history(id: string, before: number | null): Promise<{ events: SourceEvent[]; older?: number } | null> {
+    const response = await this.get(pathOf(`/files/${encodeURIComponent(id)}/history`, { before }));
+    return response.status === 404 || response.status === 410 ? null : this.answer(response, "read");
+  }
+
+  /** Tell the vault a run has ended, so its result is saved with nobody asking. A long result takes it several calls. */
+  async done(run: string): Promise<void> {
+    try {
+      await this.tell(run);
+    } catch (error) {
+      // Someone who asked about the run got there first: its result is saved, and its key gone.
+      if (!(error instanceof KeyOver)) throw error;
+    }
+  }
+
+  private async tell(run: string): Promise<void> {
+    for (let call = 0; call < DONE_CALLS; call++) {
+      const { saved } = await this.answer<{ saved: boolean }>(await this.get("/done", { run }), "told");
+      if (saved) return;
+      await sleep(this.retryMs);
+    }
+    throw new SourceError("The vault did not finish saving the result.");
+  }
+
+  private async *parts<T>(path: string): AsyncGenerator<T[]> {
+    for (let after: string | null = null; ; ) {
+      const part: { files: T[]; next: string | null } = await this.answer(await this.get(pathOf(path, { after })), "listed");
+      yield part.files;
+      if (part.next === null) return;
+      after = part.next;
+    }
+  }
+
+  private async answer<T>(response: Response, done: string): Promise<T> {
+    if (!response.ok) throw new SourceRefusal(`The vault's files could not be ${done} (${response.status}).`);
+    return (await response.json()) as T;
+  }
+
+  /** A file, as it is or at a version: one that a read gave, or its number in the history. */
+  async read(id: string, version: string | null = null): Promise<SourceFile | Missing> {
+    const response = await this.get(pathOf(`/files/${encodeURIComponent(id)}`, { version }));
+    if (response.ok) return (await response.json()) as SourceFile;
+    // Only a plain "deleted" keeps what the file said, as history. Anything else that is not there is private.
+    if (response.status === 410) return "deleted";
+    if (response.status === 403 || response.status === 404) return "refused";
+    throw new SourceError(`A file could not be read (${response.status}).`);
+  }
+
+  /** What a file said at a version read before, or null when the source cannot say. */
+  async textAt(id: string, version: string): Promise<string | null> {
+    const file = await this.read(id, version);
+    return typeof file === "string" ? null : file.text;
+  }
+
+  private async get(path: string, body?: object): Promise<Response> {
+    for (let attempt = 1; ; attempt++) {
+      const response = await fetch(`${this.at.url.replace(/\/$/, "")}${path}`, {
+        headers: { authorization: `Bearer ${this.at.key}`, ...(body && { "content-type": "application/json" }) },
+        ...(body && { method: "POST", body: JSON.stringify(body) }),
+        // The key is for this address, and not for one it might point to.
+        redirect: "error",
+        signal: AbortSignal.timeout(TIMEOUT_MS),
+      }).catch(() => null);
+      if (response?.status === 401) throw new KeyOver("The key for the vault's files does not work any more.");
+      if (response && response.status !== 429 && response.status < 500) return response;
+      if (attempt === TRIES) throw new SourceError("The vault's files could not be reached.");
+      await sleep(this.retryMs * 2 ** (attempt - 1));
+    }
+  }
+}
