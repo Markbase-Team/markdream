@@ -1,12 +1,17 @@
 #!/usr/bin/env node
+import { spawn } from "node:child_process";
 import { stat } from "node:fs/promises";
+import { homedir } from "node:os";
 import { join, relative, resolve, sep } from "node:path";
 import { parseArgs } from "node:util";
+import type { AgentResult } from "./agent/agent.ts";
 import { Check } from "./check/check.ts";
 import { formatDisagreements } from "./check/report.ts";
 import { Dream } from "./dream/dream.ts";
 import { counts } from "./dream/lint.ts";
 import { FolderMemory } from "./dream/memory-dir.ts";
+import { Keys, MARKBASE, markbaseAt } from "./markbase/account.ts";
+import { connect, dreamOwnVault, vaultNamed } from "./markbase/own-dream.ts";
 import { agentMaker, dollars, modelMaker, type MakeAgent, type MakeModel } from "./models/choose.ts";
 import { costOf } from "./models/prices.ts";
 import { FolderSource } from "./sources/files.ts";
@@ -19,16 +24,24 @@ Usage
                              An agent reads what changed, writes topic pages whose every line cites its
                              passage, an _index.md to read at session start, and _findings.md: where
                              documents disagree
+  markdream markbase [vault] The same for a vault you own on markbase.so. You sign in in the browser the
+                             first time. The pages are saved in the vault, and a correction to a document
+                             is a change you can reject
   markdream check [folder]   Only find where the documents in a folder contradict each other
   markdream dream [folder]   Build memory in fixed steps instead of with an agent
 
-None of them changes your documents. All read only what changed since the last run.
+None of them changes the documents in a folder. All read only what changed since the last run.
 
 Options for a folder
   --out <dir>         Where memory is written (default: <folder>/_agents). It needs a folder of its own
   --limit <dollars>   The most it may spend this time (default: 5). What it does not get to waits for
                       the next run
   --exclude <path>    A folder or file it must not read. Can be given more than once
+
+Options for markbase
+  --limit <dollars>   As above
+  --at <address>      A Markbase of your own (default: https://markbase.so)
+  --sign-out          Forget the key this computer has. Revoke it in Markbase, under API keys
 
 Options for check
   --json              Print JSON instead of text
@@ -68,6 +81,8 @@ async function main(argv: string[]): Promise<number> {
       lint: { type: "boolean", default: false },
       limit: { type: "string" },
       exclude: { type: "string", multiple: true },
+      at: { type: "string" },
+      "sign-out": { type: "boolean", default: false },
       "claude-code": { type: "boolean", default: false },
       help: { type: "boolean", short: "h", default: false },
     },
@@ -77,6 +92,7 @@ async function main(argv: string[]): Promise<number> {
     console.log(HELP);
     return values.help ? 0 : 2;
   }
+  if (command !== "markbase" && (values.at !== undefined || values["sign-out"])) throw new Error("--at and --sign-out go with markbase. Run markdream --help.");
   const steps = command === "dream" || command === "check";
   if (steps) {
     // They read every document, so one that was to be left out must not get this far.
@@ -85,6 +101,13 @@ async function main(argv: string[]): Promise<number> {
     const folder = resolve(arg ?? ".");
     if (command === "dream") return dream(claude, folder, values.out, wholeNumber("index-budget", values["index-budget"], 1), values.lint);
     return check(claude, folder, wholeNumber("max-pairs", values["max-pairs"], 1), values.json, values.strict);
+  }
+  if (command === "markbase") {
+    for (const name of ["index-budget", "lint", "json", "strict", "max-pairs", "out", "exclude"] as const) if (values[name]) throw new Error(`--${name} does not go with markbase. Run markdream --help.`);
+    if (positionals.length > 2) throw new Error("Put the vault's name in quotes.");
+    const base = markbaseAt(values.at ?? MARKBASE);
+    if (values["sign-out"]) return signOut(base);
+    return markbaseDream(agentMaker(values["claude-code"], process.env), base, arg, dollars("--limit", values.limit ?? "5"));
   }
   const folder = resolve(command);
   if (arg !== undefined || !(await stat(folder).catch(() => null))?.isDirectory()) throw new Error(`There is no folder ${arg === undefined ? folder : `"${command} ${arg}"`}. Run markdream --help.`);
@@ -141,6 +164,19 @@ async function dream(claude: MakeModel, folder: string, out: string | undefined,
 /** Let an agent build or update memory from a folder. Told to stop, it finishes the document it is on and saves what it has. */
 async function agentDream(agent: MakeAgent, folder: string, out: string | undefined, limit: number, exclude: string[]): Promise<number> {
   const memoryRoot = resolve(out ?? join(folder, "_agents"));
+  const run = running(agent, limit);
+  const r = await new FolderVault(folder, { out: memoryRoot, exclude }).dream(run);
+  for (const f of r.failed) console.error(`${f.id}: ${f.error}`);
+  for (const slug of r.left) console.error(`${slug}.md was changed during the run, so it was left as it is.`);
+  sayWhyItEnded(r, limit);
+  const nothing = r.done.length + r.failed.length === 0 && !r.endedBy;
+  console.log(`\n${nothing ? "Nothing changed since the last dream." : `Through with ${r.done.length} documents, for $${run.spent().toFixed(2)}.`} ${r.live} pages, ${r.pages.length} changed.\nRead ${join(memoryRoot, "_index.md")} at the start of each session.`);
+  if (r.open) console.log(`Documents disagree in ${r.open} places: see ${join(memoryRoot, FINDINGS_FILE)}.`);
+  return r.failed.length || r.endedBy === "model" ? 1 : 0;
+}
+
+/** What every run of the agent has: its model, its limit, what it costs, and Ctrl+C. */
+function running(agent: MakeAgent, limit: number) {
   let spent = 0;
   let stopping = false;
   const stop = () => {
@@ -149,20 +185,58 @@ async function agentDream(agent: MakeAgent, folder: string, out: string | undefi
   };
   // Once each: asked again, it ends at once, and the next run saves what this one had.
   for (const signal of ["SIGTERM", "SIGINT"] as const) process.once(signal, stop);
-  const r = await new FolderVault(folder, { out: memoryRoot, exclude }).dream({
+  return {
     model: agent((usage) => void (spent += costOf(usage) ?? Infinity)),
     limit,
     spent: () => spent,
     stopping: () => stopping,
-    onProgress: (done, total) => console.log(`${done} of ${total} documents, $${spent.toFixed(2)}`),
+    onProgress: (done: number, total: number) => console.log(`${done} of ${total} documents, $${spent.toFixed(2)}`),
+  };
+}
+
+function sayWhyItEnded({ endedBy }: AgentResult, limit: number) {
+  if (endedBy) console.log(`${endedBy === "limit" ? `It reached the limit of $${limit}.` : "The model stopped answering."} Run it again to go on with the rest.`);
+}
+
+/** Where this command keeps what is about the person, and not about a folder. */
+const HOME = join(homedir(), ".markdream");
+
+/** The dream of a vault in Markbase, done here. */
+async function markbaseDream(agent: MakeAgent, base: string, name: string | undefined, limit: number): Promise<number> {
+  const { markbase, vaults } = await connect(new Keys(HOME), {
+    base,
+    open: (url) => {
+      console.log(`Sign in to Markbase in your browser. If it did not open, go to:\n${url}\n`);
+      openPage(url);
+    },
   });
-  for (const f of r.failed) console.error(`${f.id}: ${f.error}`);
-  for (const slug of r.left) console.error(`${slug}.md was changed during the run, so it was left as it is.`);
-  if (r.endedBy) console.log(`${r.endedBy === "limit" ? `It reached the limit of $${limit}.` : "The model stopped answering."} Run it again to go on with the rest.`);
-  const nothing = r.done.length + r.failed.length === 0 && !r.endedBy;
-  console.log(`\n${nothing ? "Nothing changed since the last dream." : `Through with ${r.done.length} documents, for $${spent.toFixed(2)}.`} ${r.live} pages, ${r.pages.length} changed.\nRead ${join(memoryRoot, "_index.md")} at the start of each session.`);
-  if (r.open) console.log(`Documents disagree in ${r.open} places: see ${join(memoryRoot, FINDINGS_FILE)}.`);
-  return r.failed.length || r.endedBy === "model" ? 1 : 0;
+  const vault = vaultNamed(vaults, name);
+  console.log(`Dreaming over ${vault.name}. Stop it with Ctrl+C: what it has done by then is saved.`);
+  const { result, cost, saved } = await dreamOwnVault({ ...running(agent, limit), markbase, vault, folder: join(HOME, "runs") });
+  for (const f of result.failed) console.error(`${f.id}: ${f.error}`);
+  sayWhyItEnded(result, limit);
+  if (result.done.length + result.failed.length === 0 && !result.endedBy) console.log("Nothing changed since the last dream.");
+  else {
+    const { pages, documents, findings } = saved.changes;
+    console.log(`\nThrough with ${result.done.length} documents, for $${cost.toFixed(2)}. ${pages.length} pages changed, ${documents.length} documents corrected, ${findings.length} new findings.`);
+    for (const d of documents) console.log(`  Corrected ${d.title}. Accept or reject it at ${base}/dashboard/documents/${d.id}`);
+  }
+  console.log(`See the vault at ${base}/dashboard/documents?vault=${vault.id}`);
+  return result.failed.length || result.endedBy === "model" ? 1 : 0;
+}
+
+async function signOut(base: string): Promise<number> {
+  await new Keys(HOME).set(base, null);
+  console.log(`This computer has no key for ${base} any more. To end the key itself, revoke it in Markbase, under API keys.`);
+  return 0;
+}
+
+/** Open a page in the person's browser. The address is printed too, for where there is none. */
+function openPage(url: string) {
+  const [program, ...args] = process.platform === "darwin" ? ["open"] : process.platform === "win32" ? ["rundll32", "url.dll,FileProtocolHandler"] : ["xdg-open"];
+  spawn(program!, [...args, url], { stdio: "ignore", detached: true })
+    .on("error", () => {})
+    .unref();
 }
 
 main(process.argv.slice(2)).then(

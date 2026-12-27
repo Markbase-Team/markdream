@@ -70,7 +70,7 @@ export class SourceError extends Error {}
 export class SourceRefusal extends SourceError {}
 
 /** The key was good for one run, and that run is over. */
-class KeyOver extends SourceError {}
+export class KeyOver extends SourceError {}
 
 const TRIES = 4;
 /** Pages that a document is looked for on. */
@@ -90,6 +90,19 @@ export type AgentSource = Pick<VaultSource, "pages" | "changes" | "folder" | "se
   /** A document that `[[slug]]` would open instead of a page of that name, or null. */
   clashOf?(slug: string): string | null;
 };
+
+/** The vault as it is, with nothing left to work through: a run over it gives what it had done before. */
+export function withNothingChanged(vault: AgentSource): AgentSource {
+  return {
+    pages: () => vault.pages(),
+    async *changes() {},
+    folder: (...a) => vault.folder(...a),
+    search: (...a) => vault.search(...a),
+    citing: (id) => vault.citing(id),
+    history: (...a) => vault.history(...a),
+    read: (...a) => vault.read(...a),
+  };
+}
 
 export class VaultSource {
   private readonly at: SourceAddress;
@@ -145,16 +158,27 @@ export class VaultSource {
   /** Tell the vault a run has ended, so its result is saved with nobody asking. A long result takes it several calls. */
   async done(run: string): Promise<void> {
     try {
-      await this.tell(run);
+      await this.tell("/done", { run });
     } catch (error) {
       // Someone who asked about the run got there first: its result is saved, and its key gone.
       if (!(error instanceof KeyOver)) throw error;
     }
   }
 
-  private async tell(run: string): Promise<void> {
+  /** Hand the vault what a run found, when the run is its owner's own. False when the vault had ended the run already. */
+  async handIn(run: string, ended: { result: object; cost: number } | { error: string }): Promise<boolean> {
+    try {
+      await this.tell("/result", { run, ...ended });
+      return true;
+    } catch (error) {
+      if (error instanceof KeyOver) return false;
+      throw error;
+    }
+  }
+
+  private async tell(path: string, body: object): Promise<void> {
     for (let call = 0; call < DONE_CALLS; call++) {
-      const { saved } = await this.answer<{ saved: boolean }>(await this.get("/done", { run }), "told");
+      const { saved } = await this.answer<{ saved: boolean }>(await this.get(path, body), "told");
       if (saved) return;
       await sleep(this.retryMs);
     }

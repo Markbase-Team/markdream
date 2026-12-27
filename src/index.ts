@@ -20,4 +20,6 @@ export { renderIndex, type IndexStats } from "./dream/index-file.ts";
 export { slugOf } from "./dream/prompts.ts";
 export { renderLint, type LintReport } from "./dream/lint.ts";
 export { VaultAgent, type AgentOptions, type AgentPage, type AgentResult, type EndedBy } from "./agent/agent.ts";
+export { Keys, Markbase, MarkbaseError, markbaseAt, signIn, type SignInOptions } from "./markbase/account.ts";
+export { connect, dreamOwnVault, vaultNamed, type OwnDream, type OwnDreamOptions, type OwnedVault } from "./markbase/own-dream.ts";
 export { VaultSource, type AgentSource, type SourceAddress } from "./sources/vault.ts";

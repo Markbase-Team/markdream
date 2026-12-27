@@ -24,6 +24,8 @@ export class Keeper {
   readonly events: SourceEvent[] = [];
   /** The runs it was told had ended, a call each, how it answers, and the calls it needs to save the next one. */
   readonly told: string[] = [];
+  /** What was handed in with those calls, by a run its owner does. */
+  readonly handed: object[] = [];
   doneStatus = 200;
   saving = 0;
   /** Pages whose file is in the trash. */
@@ -49,10 +51,12 @@ export class Keeper {
       const file = this.documents.get(id) ?? this.pages.get(id)!;
       return { id, kind: this.pages.has(id) ? "page" : "document", title: file.title, path: this.pages.has(id) ? `dream/${file.title.toLowerCase()}.md` : `Knowledge/${file.title}.md`, opens: file.text.slice(0, 300), updatedAt: "2026-12-20T00:00:00.000Z" };
     };
-    if (pathname === "/api/done") {
+    if (pathname === "/api/done" || pathname === "/api/result") {
       const chunks: Buffer[] = [];
       request.on("data", (c: Buffer) => chunks.push(c)).on("end", () => {
-        this.told.push((JSON.parse(Buffer.concat(chunks).toString()) as { run: string }).run);
+        const body = JSON.parse(Buffer.concat(chunks).toString()) as { run: string };
+        this.told.push(body.run);
+        if (pathname === "/api/result") this.handed.push(body);
         answer(this.doneStatus, { saved: this.saving-- <= 0 });
       });
       return;

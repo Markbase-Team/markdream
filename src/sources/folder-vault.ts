@@ -10,7 +10,7 @@ import { citationsOf, currentLines, linkOf, pageFile, parsePage, saysSomething, 
 import { hashOf, linesOf, titleOf } from "../markdown.ts";
 import { StoppedError } from "../pool.ts";
 import { closest } from "../search.ts";
-import type { AgentSource, ChangedFile, FileEntry, ListedFile, Missing, OpenFinding, PageEntry, SourceEvent, SourceFile } from "./vault.ts";
+import { withNothingChanged, type AgentSource, type ChangedFile, type FileEntry, type ListedFile, type Missing, type OpenFinding, type PageEntry, type SourceEvent, type SourceFile } from "./vault.ts";
 import type { Finding, FindingPlace } from "../types.ts";
 import { FolderSource, type FolderOptions } from "./files.ts";
 
@@ -103,7 +103,7 @@ export class FolderVault implements AgentSource {
     const files = new FolderMemory(join(this.files.root, RUN));
     const run = (source: AgentSource) => new VaultAgent({ ...options, source, files, now: this.now }).run();
     // With nothing changed no model is asked: it gives what it did before.
-    const kept = () => run(this.withNothingChanged());
+    const kept = () => run(withNothingChanged(this));
     await this.open();
     if ((await files.read(WORK_FILE)) !== null) {
       await this.save(await kept());
@@ -120,19 +120,6 @@ export class FolderVault implements AgentSource {
     }
     const left = await this.save(result);
     return { ...result, live: this.pageFiles.size, open: this.state.findings.length, left };
-  }
-
-  private withNothingChanged(): AgentSource {
-    const vault = this as AgentSource;
-    return {
-      pages: () => vault.pages(),
-      async *changes() {},
-      folder: (...a) => vault.folder(...a),
-      search: (...a) => vault.search(...a),
-      citing: (id) => vault.citing(id),
-      history: (...a) => vault.history(...a),
-      read: (...a) => vault.read(...a),
-    };
   }
 
   // What the agent sees.
