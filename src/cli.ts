@@ -7,13 +7,8 @@ import { formatDisagreements } from "./check/report.ts";
 import { Dream } from "./dream/dream.ts";
 import { counts } from "./dream/lint.ts";
 import { FolderMemory } from "./dream/memory-dir.ts";
-import { AnthropicModel, type ModelUsage } from "./models/anthropic.ts";
-import { ClaudeCodeAgentModel } from "./models/claude-code-agent.ts";
-import { ClaudeCodeModel } from "./models/claude-code.ts";
-import { compatibleAgent } from "./models/compatible-agent.ts";
+import { agentMaker, dollars, modelMaker, type MakeAgent, type MakeModel } from "./models/choose.ts";
 import { costOf } from "./models/prices.ts";
-import type { AgentModel, Model } from "./ports.ts";
-import { AnthropicAgentModel } from "./models/anthropic-agent.ts";
 import { FolderSource } from "./sources/files.ts";
 import { AGENT_STATE_FILE, FINDINGS_FILE, FolderVault } from "./sources/folder-vault.ts";
 
@@ -53,33 +48,6 @@ MARKDREAM_JUDGE_MODEL for dream and check. MARKDREAM_AGENT_URL has the agent use
 or one on this computer: the address of an API like OpenAI's, with MARKDREAM_AGENT_KEY and
 MARKDREAM_AGENT_PRICE, the dollars for a million tokens in and out, such as 0.6,2.2.`;
 
-type MakeModel = (onUsage?: (usage: ModelUsage) => void) => Model;
-
-/** Claude through the API, or through the Claude Code on this computer. */
-function modelMaker(claudeCode: boolean): MakeModel {
-  const models = { extractModel: process.env.MARKDREAM_EXTRACT_MODEL, judgeModel: process.env.MARKDREAM_JUDGE_MODEL };
-  return (onUsage) => (claudeCode ? new ClaudeCodeModel({ ...models, onUsage }) : new AnthropicModel({ ...models, onUsage }));
-}
-
-type MakeAgent = (onUsage: (usage: ModelUsage) => void) => AgentModel;
-
-/** Claude at work with tools, through the same two, or another model behind an address of its own. */
-function agentMaker(claudeCode: boolean): MakeAgent {
-  const { MARKDREAM_AGENT_MODEL: model, MARKDREAM_AGENT_URL: url, MARKDREAM_AGENT_KEY: key, MARKDREAM_AGENT_PRICE: price } = process.env;
-  if (url && !claudeCode) {
-    if (!model) throw new Error("Set MARKDREAM_AGENT_MODEL to the model to use at MARKDREAM_AGENT_URL.");
-    return (onUsage) => compatibleAgent({ model, url, key, price: price ?? "", onUsage });
-  }
-  return (onUsage) => new (claudeCode ? ClaudeCodeAgentModel : AnthropicAgentModel)({ onUsage, ...(model && { model }) });
-}
-
-/** A limit in dollars. One that is not a number must not mean no limit. */
-function dollars(name: string, value: string): number {
-  const n = Number(value);
-  if (!(n > 0)) throw new Error(`${name} must be a number of dollars above 0.`);
-  return n;
-}
-
 function wholeNumber(name: string, value: string | undefined, least: number): number | undefined {
   if (value === undefined) return undefined;
   const n = Number(value);
@@ -113,7 +81,7 @@ async function main(argv: string[]): Promise<number> {
   if (steps) {
     // They read every document, so one that was to be left out must not get this far.
     if (values.limit !== undefined || values.exclude) throw new Error(`--limit and --exclude do not go with ${command}.`);
-    const claude = modelMaker(values["claude-code"]);
+    const claude = modelMaker(values["claude-code"], process.env);
     const folder = resolve(arg ?? ".");
     if (command === "dream") return dream(claude, folder, values.out, wholeNumber("index-budget", values["index-budget"], 1), values.lint);
     return check(claude, folder, wholeNumber("max-pairs", values["max-pairs"], 1), values.json, values.strict);
@@ -121,7 +89,7 @@ async function main(argv: string[]): Promise<number> {
   const folder = resolve(command);
   if (arg !== undefined || !(await stat(folder).catch(() => null))?.isDirectory()) throw new Error(`There is no folder ${arg === undefined ? folder : `"${command} ${arg}"`}. Run markdream --help.`);
   for (const name of ["index-budget", "lint", "json", "strict", "max-pairs"] as const) if (values[name]) throw new Error(`--${name} does not go with a folder alone. Run markdream --help.`);
-  return agentDream(agentMaker(values["claude-code"]), folder, values.out, dollars("--limit", values.limit ?? "5"), values.exclude ?? []);
+  return agentDream(agentMaker(values["claude-code"], process.env), folder, values.out, dollars("--limit", values.limit ?? "5"), values.exclude ?? []);
 }
 
 /** Compare the documents in a folder. What it knows between runs is kept in `<folder>/.markdream/`. */
