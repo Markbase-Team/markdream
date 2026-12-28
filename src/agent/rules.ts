@@ -23,6 +23,9 @@ export const withoutNotes = (body: string) => linesOf(body).filter((l) => !WAITI
 /** Only leads to what comes after it ("Limits:"), so it says no fact a line could rest on. */
 const isLabel = (quote: string) => /[:：][\s*_]*$/.test(quote);
 
+/** Only names other pages ("See also: [[gpu-fleet]], [[backups]]"), so there is nothing in it to cite. */
+const isLinks = (key: string) => /^(?:[-*]\s+)?(?:see(?: also)?:?\s+)?\[\[[a-z0-9-]+\]\](?:,\s*\[\[[a-z0-9-]+\]\])*\.?$/i.test(key);
+
 const says = (text: string | null, c: Citation) => text !== null && anchorOf(text, c.quote) !== null;
 
 /** Why a line keeps a page from being saved: for the model, and in a few words with nothing of a document, for a log. */
@@ -38,7 +41,7 @@ export function problemsOf(next: string, was: string, persons: ReadonlySet<strin
   const problems: Problem[] = [];
   for (const line of linesOf(next)) {
     const key = lineKey(line);
-    if (!key || HEADING.test(key) || before.has(key) || persons.has(key)) continue;
+    if (!key || HEADING.test(key) || isLinks(key) || before.has(key) || persons.has(key)) continue;
     const cites = citationsOf(line);
     if (cites.length === 0) {
       problems.push({ why: "no citation", text: `This line has no citation: ${key}` });
@@ -62,9 +65,9 @@ export function problemsOf(next: string, was: string, persons: ReadonlySet<strin
   return problems;
 }
 
-/** The lines of a page that cite nothing. The dream writes none, so a person did. */
+/** The lines of a page that say something and cite nothing. The dream writes none, so a person did. */
 export function uncitedLines(body: string): string[] {
-  return linesOf(withoutNotes(body)).map(lineKey).filter((l) => l && !HEADING.test(l) && citationsOf(l).length === 0);
+  return linesOf(withoutNotes(body)).map(lineKey).filter((l) => l && !HEADING.test(l) && !isLinks(l) && citationsOf(l).length === 0);
 }
 
 /** The lines a page says now whose passage is not in its document any more. */

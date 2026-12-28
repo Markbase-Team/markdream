@@ -420,12 +420,13 @@ export class VaultAgent {
       const doc = this.files.get(c.docId);
       return !!doc && isUnaccepted(doc, c.quote);
     }).body;
+    const others = !this.livePage(id) && !body.includes("[[") && this.livePages().length > 0;
     const before = this.pages.get(id);
     if (before && base!.trim() === text.trim() && before.title === title && slugIn(before.path) === slug) delete this.work.pages[id];
     else this.work.pages[id] = { id, status: "live", slug, title, text, ...(base === undefined ? {} : { base }) };
     await this.keep();
     const stale = staleLines(body, textsOf);
-    return `Saved: page ${id}, name ${slug}.${stale.length ? `\nThe documents do not say this any more. Correct these lines, or move them to History:\n${some(stale, 10)}` : ""}`;
+    return `Saved: page ${id}, name ${slug}.${stale.length ? `\nThe documents do not say this any more. Correct these lines, or move them to History:\n${some(stale, 10)}` : ""}${others ? "\nIt links to no other page. If one is related, end this page with See also: [[its name]], and add this page to that one's line." : ""}`;
   }
 
   private async putAway(id: string, into: string | null): Promise<string> {

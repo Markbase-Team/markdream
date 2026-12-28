@@ -85,6 +85,23 @@ describe("the agent", () => {
     assert.deepEqual([r.result.done, agent.told], [[], []]);
   });
 
+  it("takes a line of links without a citation, and says when a new page has none", async () => {
+    doc("d1", "The trial is 14 days.");
+    const line = 'The trial is 14 days. [D1](d1): "14 days"';
+    const write = (slug: string, text: string): Ask => ["write_page", { slug, title: slug, text }];
+    agent.scripts = [[
+      () => [["read", { id: "d1" }], write("trial", line), write("prices", line), write("plans", `${line}\n\nSee also: [[trial]], [[prices]]`), write("seats", `${line}\n\n- See [[trial]] for the 30 days`)],
+      ({ answers }) => {
+        assert.deepEqual(answers.slice(1, 4).map((a) => /links to no other page/.test(a.text)), [false, true, false]);
+        assert.match(refusal(answers, 4), /no citation/);
+        return [["done", { document: "d1" }]];
+      },
+      () => [["done", { document: "d1" }]],
+    ]];
+    const r = await run();
+    assert.deepEqual(live(r).map((p) => p.slug), ["trial", "prices", "plans"]);
+  });
+
   it("puts nothing on a page that no document says", async () => {
     doc("d1", "The trial is 14 days.");
     t.keeper.pages.set("p1", { title: "Notes", text: 'Ask Sam.\n\n- Seats: 5. [D1](d1): "gone"' });
