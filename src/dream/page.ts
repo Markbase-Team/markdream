@@ -104,7 +104,7 @@ const CITE = /\[(?:[^[\]\n]|\[[^[\]\n]*\])*\]\(((?:[^()\n]|\([^()\n]*\))+)\)\s*:
 export const linkOf = (docId: string) => docId.replace(/[%\s()<>"]/g, (c) => `%${c.charCodeAt(0).toString(16).padStart(2, "0").toUpperCase()}`);
 
 /** The id a link names. One written without escapes, by a person or a careless model, is read as it is. */
-function idIn(link: string): string {
+export function idIn(link: string): string {
   const plain = link.trim().replace(/^<(.*)>$/, "$1");
   try {
     return decodeURIComponent(plain);

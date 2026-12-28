@@ -1,5 +1,5 @@
 import { anchorOf } from "../anchor.ts";
-import { citationsOf, currentLines, lineKey, lineKeys, type Citation } from "../dream/page.ts";
+import { citationsOf, currentLines, idIn, lineKey, lineKeys, linkOf, withoutCitations, type Citation } from "../dream/page.ts";
 import { linesOf } from "../markdown.ts";
 
 // What code holds the agent to, whatever it was told or read. A page says
@@ -13,6 +13,13 @@ export interface CitedTexts {
 }
 
 export type TextsOf = (docId: string) => CitedTexts;
+
+/** The most a page may say: lines, and characters of its own words. Pages that grow without end are read by nobody. */
+export const PAGE_LINES = 40;
+const PAGE_CHARS = 4000;
+/** The most lines of the page a reader starts at, and characters of one, without its links. */
+export const START_LINES = 25;
+const START_CHARS = 120;
 
 const HEADING = /^#{1,6}\s/;
 const WAITING = /^\s*(?:[-*]\s)?\s*Not accepted yet: the (?:(?:line|\d+ lines) below|next (?:sentence|\d+ sentences))\.\s*$/;
@@ -77,8 +84,99 @@ export function staleLines(body: string, textsOf: TextsOf): string[] {
 
 /** What of a page would be lost if it went and only `into` stayed: passages that still hold, and a person's lines. */
 export function lostWithout(body: string, into: string, textsOf: TextsOf): string[] {
-  const there = lineKeys(into);
   const cited = new Set(citationsOf(into).map((c) => JSON.stringify([c.docId, c.quote])));
   const held = currentLines(body).filter((l) => citationsOf(l).some((c) => says(textsOf(c.docId).now, c) && !cited.has(JSON.stringify([c.docId, c.quote]))));
-  return [...held.map(lineKey), ...uncitedLines(body).filter((l) => !there.has(l))];
+  return [...held.map(lineKey), ...lostWithoutPerson(body, into)];
+}
+
+/** Only a person's lines. What the dream wrote is in the documents still. */
+export function lostWithoutPerson(body: string, into: string): string[] {
+  const there = lineKeys(into);
+  return uncitedLines(body).filter((l) => !there.has(l));
+}
+
+/** How long a page is, without the lines a person wrote on it. */
+function sizeOf(body: string): { lines: number; chars: number } {
+  const persons = new Set(uncitedLines(body));
+  const lines = linesOf(withoutNotes(body)).map(lineKey).filter((l) => l && !persons.has(l) && !isLinks(l));
+  return { lines: lines.length, chars: withoutCitations(lines.join("\n")).length };
+}
+
+/** Whether a page is longer than one may be. */
+export const isTooLong = (body: string) => sizeOf(body).lines > PAGE_LINES || sizeOf(body).chars > PAGE_CHARS;
+
+/** Whether a page would be too long, and no shorter than it was. */
+export function growsTooLong(next: string, was: string): boolean {
+  const [now, before] = [sizeOf(next), sizeOf(was)];
+  return isTooLong(next) && (now.lines >= before.lines || now.chars >= before.chars);
+}
+
+/** The documents that what a page says now rests on, each with how many of its lines do, most first. */
+export function sourcesOf(body: string): { docId: string; lines: number }[] {
+  const counts = new Map<string, number>();
+  for (const line of currentLines(body)) for (const id of new Set(citationsOf(line).map((c) => c.docId))) counts.set(id, (counts.get(id) ?? 0) + 1);
+  return [...counts].map(([docId, lines]) => ({ docId, lines })).sort((a, b) => b.lines - a.lines);
+}
+
+/** Where a name of a page leads now: to another page, to the one document that says what it said, or nowhere. */
+export type LeadsTo = { slug: string } | { docId: string; title: string } | null;
+
+const PAGE_LINK = /\[\[([a-z0-9-]+)(?:\|([^\]\n]*))?\]\]/gi;
+const DOC_LINK = /\[((?:[^[\]\n]|\[[^[\]\n]*\])*)\]\(((?:[^()\n]|\([^()\n]*\))+)\)/g;
+
+export const docLink = (docId: string, title: string) => `[${title.replace(/[[\]]/g, "")}](${linkOf(docId)})`;
+
+/** The names of pages a text links to. */
+export const pageLinksOf = (text: string) => [...text.matchAll(PAGE_LINK)].map((m) => m[1]!);
+
+/** A page with its links to pages that are gone put right. `leads` gives undefined for a page that is there. */
+export function relinked(body: string, leads: (slug: string) => LeadsTo | undefined): string {
+  return linesOf(body)
+    .flatMap((line) => {
+      if (!pageLinksOf(line).some((slug) => leads(slug) !== undefined)) return [line];
+      if (isLinks(lineKey(line))) {
+        const left = pageLinksOf(line).flatMap((slug) => {
+          const to = leads(slug);
+          return to === undefined ? [slug] : to && "slug" in to ? [to.slug] : [];
+        });
+        return left.length ? [`See also: ${[...new Set(left)].map((slug) => `[[${slug}]]`).join(", ")}`] : [];
+      }
+      return [
+        line.replace(PAGE_LINK, (link, slug: string, label?: string) => {
+          const to = leads(slug);
+          return to === undefined ? link : to && "slug" in to ? `[[${to.slug}]]` : (label ?? to?.title ?? slug);
+        }),
+      ];
+    })
+    .join("\n");
+}
+
+/** What is wrong with the lines a reader starts at, or null. `opens`: whether a document can be read. */
+export function startProblem(lines: readonly string[], isPage: (slug: string) => boolean, opens: (docId: string) => boolean): string | null {
+  if (lines.length > START_LINES) return `At most ${START_LINES} lines: leave out what is needed least.`;
+  for (const line of lines) {
+    const [pages, docs] = [pageLinksOf(line), docsIn(line)];
+    if (!/^- /.test(line) || pages.length + docs.length === 0) return `Each line is a bullet with a page as [[its name]] or a document as [title](id): ${line}`;
+    const gone = pages.find((slug) => !isPage(slug)) ?? docs.find((id) => !opens(id));
+    if (gone !== undefined) return `There is no page or document ${gone}: ${line}`;
+    if (line.replace(PAGE_LINK, "").replace(DOC_LINK, "").length > START_CHARS) return `A topic in a few words, and no more: ${line}`;
+  }
+  return null;
+}
+
+/** The documents a line links to, by id. */
+export const docsIn = (line: string) => [...line.matchAll(DOC_LINK)].map((m) => idIn(m[2]!));
+
+/** The lines a reader starts at, as they hold now: a page that is gone gives way to where it went, and one that is not named is added. */
+export function startNow(lines: readonly string[], live: readonly { slug: string; title: string }[], leads: (slug: string) => LeadsTo | undefined, opens: (docId: string) => boolean): string[] {
+  const kept = lines.flatMap((line) => {
+    const next = line.replace(PAGE_LINK, (link, slug: string) => {
+      const to = leads(slug);
+      return to === undefined ? link : to === null ? "" : "slug" in to ? `[[${to.slug}]]` : docLink(to.docId, to.title);
+    });
+    const docs = docsIn(next);
+    return pageLinksOf(next).length + docs.length > 0 && docs.every(opens) ? [next] : [];
+  });
+  const named = new Set(kept.flatMap(pageLinksOf));
+  return [...new Set([...kept, ...live.filter((p) => !named.has(p.slug)).map((p) => `- ${p.title}: [[${p.slug}]]`)])];
 }

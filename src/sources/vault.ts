@@ -35,6 +35,7 @@ export interface PageEntry extends FileEntry {
 export interface OpenFinding {
   id: string;
   reason: string;
+  /** The passage it is about. Empty when it is about all of the document, which another one replaced. */
   quote: string;
   other: { id: string; quote: string };
   /** The document that replaced the other one, when one plainly did: then it is no open question, and only the correction waits for a person. */
@@ -60,6 +61,8 @@ export interface SourceFile extends ListedFile {
   updatedAt: string;
   /** For a document: what is open about it. */
   findings?: OpenFinding[];
+  /** For a document that was said to be out of date as a whole: a person says it still holds. */
+  holds?: true;
 }
 
 /** Why a file cannot be read: a person deleted it, or it may not be read (any more). */
@@ -91,6 +94,10 @@ const pathOf = (path: string, query: { [name: string]: string | number | null })
 export type AgentSource = Pick<VaultSource, "pages" | "changes" | "folder" | "search" | "citing" | "history" | "read"> & {
   /** A document that `[[slug]]` would open instead of a page of that name, or null. */
   clashOf?(slug: string): string | null;
+  /** The lines a reader starts at, where they are kept elsewhere than on a page named start-here. */
+  start?(): Promise<string[]>;
+  /** Nothing is asked of a model any more: the run gives what it has. */
+  over?: true;
 };
 
 /** The vault as it is, with nothing left to work through: a run over it gives what it had done before. */
@@ -103,6 +110,8 @@ export function withNothingChanged(vault: AgentSource): AgentSource {
     citing: (id) => vault.citing(id),
     history: (...a) => vault.history(...a),
     read: (...a) => vault.read(...a),
+    ...(vault.start && { start: () => vault.start!() }),
+    over: true,
   };
 }
 

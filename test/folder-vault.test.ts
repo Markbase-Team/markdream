@@ -40,6 +40,9 @@ const desk = (work: (d: Desk) => Promise<void>) => async () => {
 
 const page = (slug: string, text: string, id = ""): Ask => ["write_page", { page: id, slug, title: slug.toUpperCase(), text }];
 const cite = (says: string, id: string, quote: string) => `${says} [Source](${id}): "${quote}"`;
+/** What another document says of it: no page is made of one alone. */
+const BESIDE = cite("Too.", "b.md", "Beside.");
+const beside = (slug: string, text: string, id = "") => page(slug, `${text}\n${BESIDE}`, id);
 /** Read what changed, write these pages, and be done. */
 const filing = (...asks: Ask[]): Turn[] => {
   let ids: string[] = [];
@@ -70,13 +73,13 @@ describe("the agent on a folder", () => {
     await docs.write("team/our pricing.md", PRICES);
     await docs.write("faq.md", FAQ);
     await docs.write("empty.md", "\n");
-    const r = await dream([filing(page("trial", cite("The trial is 14 days.", "team/our%20pricing.md", "14 days")), DISAGREE)]);
+    const r = await dream([filing(page("trial", `${cite("The trial is 14 days.", "team/our%20pricing.md", "14 days")}\n${cite("It was 30.", "faq.md", "30 days")}`), DISAGREE)]);
     assert.deepEqual([[...r.done].sort(), r.failed, r.endedBy, r.live, r.open, r.left], [["faq.md", "team/our pricing.md"], [], null, 1, 1, []]);
     assert.match(agent.told[0]![0]!, /Document "Pricing", id team\/our pricing\.md, at team\/our pricing\.md/);
     const written = (await memory.read("trial.md"))!;
     assert.match(written, /title: "?TRIAL"?/);
     assert.match(written, /The trial is 14 days\. \[Source\]\(team\/our%20pricing\.md\): "14 days"/);
-    assert.match((await memory.read("_index.md"))!, /\[\[trial\]\] TRIAL: The trial is 14 days\. \(1 source\)/);
+    assert.match((await memory.read("_index.md"))!, /\[\[trial\]\] TRIAL: The trial is 14 days\. \(2 sources\)/);
     const found = (await memory.read("_findings.md"))!;
     assert.match(found, /## Out of date: Pricing has a new trial\./);
     assert.match(found, /- Old: \[FAQ\]\(faq\.md\), line 3: "The trial is 30 days\."\n  - It should say: "The trial is 14 days\."\n- New: \[Pricing\]\(team\/our%20pricing\.md\), line 3: "The trial is 14 days\."/);
@@ -156,7 +159,7 @@ describe("the agent on a folder", () => {
     await docs.write("many/deep/a.md", "Zebra crossing.");
     await docs.write("b.md", "Horse.");
     await dream([[
-      () => [["list", { folder: "" }], ["list", { folder: "/many/" }], ["search", { query: "zebra", kind: "any" }], page("horse", cite("A horse.", "b.md", "Horse."))],
+      () => [["list", { folder: "" }], ["list", { folder: "/many/" }], ["search", { query: "zebra", kind: "any" }], page("horse", `${cite("A horse.", "b.md", "Horse.")}\n${cite("Stripes.", "many/deep/a.md", "Zebra crossing.")}`)],
       ({ answers }) => {
         assert.match(answers[0]!.text, /^- many\/\n- document "b/);
         assert.match(answers[1]!.text, /^- many\/deep\/\n.*n000/);
@@ -183,7 +186,8 @@ describe("the agent on a folder", () => {
 
   it("keeps a person's edits, deletions and own pages", desk(async ({ root, docs, memory, agent, dream }) => {
     await docs.write("a.md", "Alpha is one.");
-    await dream([filing(page("alpha", cite("One.", "a.md", "Alpha is one.")), page("other", cite("One.", "a.md", "Alpha is one.")))]);
+    await docs.write("b.md", "Beside.");
+    await dream([filing(beside("alpha", cite("One.", "a.md", "Alpha is one.")), beside("other", cite("One.", "a.md", "Alpha is one.")))]);
     await rename(join(root, "_agents/alpha.md"), join(root, "alpha.keep"));
     await memory.write("mine.md", "---\ntitle: Mine\n---\n\nAsk Sam.\n");
     await docs.write("a.md", "Alpha is one. Really.");
@@ -191,7 +195,7 @@ describe("the agent on a folder", () => {
     await dream([[
       ({ text }) => {
         told = text;
-        return [["read", { id: "a.md" }], page("alpha", cite("One.", "a.md", "Alpha is one.")), ["read", { id: idOf(text, "mine") }]];
+        return [["read", { id: "a.md" }], beside("alpha", cite("One.", "a.md", "Alpha is one.")), ["read", { id: idOf(text, "mine") }]];
       },
       ({ answers }) => {
         refused(answers, 1, /put away or deleted by a person/);
@@ -211,7 +215,7 @@ describe("the agent on a folder", () => {
     // Edited while the agent works: left as it is, and its document is read again.
     await docs.write("a.md", "Alpha is two.");
     const r = await dream([[
-      ({ text }) => [["read", { id: "a.md" }], ["read", { id: idOf(text, "alpha") }], page("alpha", cite("Two.", "a.md", "Alpha is two."), idOf(text, "alpha"))],
+      ({ text }) => [["read", { id: "a.md" }], ["read", { id: idOf(text, "alpha") }], beside("alpha", cite("Two.", "a.md", "Alpha is two."), idOf(text, "alpha"))],
       async ({ answers }) => {
         assert.equal(answers[2]!.refused, undefined, answers[2]!.text);
         await memory.write("alpha.md", "---\ntitle: Alpha\n---\n\nA person was here.\n");
@@ -225,13 +229,14 @@ describe("the agent on a folder", () => {
 
   it("merges, renames and puts pages away, and keeps what they said", desk(async ({ docs, memory, agent, dream }) => {
     await docs.write("a.md", "Alpha is one.\n\nBeta is two.");
+    await docs.write("b.md", "Beside.");
     const [one, two] = [cite("One.", "a.md", "Alpha is one."), cite("Two.", "a.md", "Beta is two.")];
-    await dream([filing(page("alpha", one), page("beta", two), page("gone", one))]);
+    await dream([filing(beside("alpha", one), beside("beta", two), beside("gone", one))]);
     await docs.write("a.md", "Alpha is one.\n\nBeta is two.\n\nMore.");
     await dream([[
       ({ text }) => {
         const [alpha, beta, gone] = ["alpha", "beta", "gone"].map((s) => idOf(text, s)) as [string, string, string];
-        return [["read", { id: "a.md" }], ["merge_page", { page: gone, into: alpha }], page("both", `${one}\n${two}`, alpha), ["merge_page", { page: beta, into: alpha }], ["done", { document: "a.md" }]];
+        return [["read", { id: "a.md" }], ["merge_page", { page: gone, into: alpha }], beside("both", `${one}\n${two}`, alpha), ["merge_page", { page: beta, into: alpha }], ["done", { document: "a.md" }]];
       },
     ]]);
     assert.deepEqual([await memory.read("alpha.md"), await memory.read("beta.md"), await memory.read("gone.md")], Array(3).fill("MOVED TO [[both]]\n"));
@@ -240,6 +245,7 @@ describe("the agent on a folder", () => {
     assert.doesNotMatch((await memory.read("_index.md"))!, /\[\[(alpha|beta|gone)\]\]/);
 
     await docs.write("a.md", "Nothing left.");
+    await docs.write("b.md", "Gone too.");
     await dream([[
       ({ text }) => [["read", { id: "a.md" }], ["archive_page", { page: idOf(text, "both") }], ["done", { document: "a.md" }]],
     ]]);
@@ -247,14 +253,15 @@ describe("the agent on a folder", () => {
     assert.match((await memory.read("_archive/both.md"))!, /Beta is two/);
     // Put away is put away.
     await docs.write("a.md", "Alpha is one.");
-    await dream([[() => [["read", { id: "a.md" }], page("both", one)], ({ answers }) => (refused(answers, 1, /put away or deleted/), [])]]);
+    await docs.write("b.md", "Beside.");
+    await dream([[() => [["read", { id: "a.md" }], beside("both", one)], ({ answers }) => (refused(answers, 1, /put away or deleted/), [])]]);
   }));
 
   it("follows a document that was moved, and lets go of a deleted one", desk(async ({ root, docs, memory, agent, dream }) => {
     await docs.write("team/our pricing.md", PRICES);
     await docs.write("faq.md", FAQ);
     await docs.write("old.md", "Old news.");
-    await dream([filing(page("trial", cite("14 days.", "team/our%20pricing.md", "14 days")), DISAGREE)]);
+    await dream([filing(page("trial", `${cite("14 days.", "team/our%20pricing.md", "14 days")}\n${cite("It was 30.", "faq.md", "30 days")}`), DISAGREE)]);
     await docs.write("x/keep.md", "");
     await rename(join(root, "team/our pricing.md"), join(root, "x/prices (new).md"));
     await docs.remove("old.md");
@@ -271,12 +278,14 @@ describe("the agent on a folder", () => {
     await docs.write("secret.md", "The code word is owl.");
     await docs.write("faq.md", "The code word is cat.");
     await docs.write("b.md", "Bees.");
+    await docs.write("c.md", "Seas.");
     const secret = cite("Owl.", "secret.md", "The code word is owl.");
-    await dream([filing(page("words", `## Words\n\n${secret}\n${cite("Bees.", "b.md", "Bees.")}`), page("owl", `## Owls\n\n${secret}`), page("put", secret), ["report", { ...DISAGREE[1], a: "secret.md", b: "faq.md", a_quote: "The code word is owl.", b_quote: "The code word is cat.", a_correction: "" }])]);
+    await dream([filing(page("words", `## Words\n\n${secret}\n${cite("Bees.", "b.md", "Bees.")}\n${cite("Seas.", "c.md", "Seas.")}`), page("put", `${secret}\n${cite("Bees.", "b.md", "Bees.")}`), ["report", { ...DISAGREE[1], a: "secret.md", b: "faq.md", a_quote: "The code word is owl.", b_quote: "The code word is cat.", a_correction: "" }])]);
     await memory.write("_archive/put.md", (await memory.read("put.md"))!);
     await memory.write("_archive/bees.md", "Bees.");
+    await memory.write("owl.md", `---\ntitle: OWL\n---\n\n## Owls\n\n${secret}\n`);
     const r = await dream([], { exclude: ["./secret.md/"] });
-    assert.deepEqual([agent.told, r.live, r.open], [[], 1, 0]);
+    assert.deepEqual([agent.told, r.live, r.open], [[], 2, 0]);
     const all = await Promise.all((await memory.list()).map(async (p) => `${p}\n${await memory.read(p)}`));
     assert.doesNotMatch(all.join("\n"), /owl|secret/i);
     assert.ok(await memory.read("_archive/bees.md"));
@@ -288,10 +297,10 @@ describe("the agent on a folder", () => {
 
   it("saves what was done when it is stopped, cut off or out of money", desk(async ({ docs, memory, agent, dream }) => {
     await docs.write("a.md", "Alpha is one.");
-    await docs.write("b.md", "Beta is two.");
+    await docs.write("b.md", "Beta is two. Beside.");
     let stop = false;
     const first: Turn[] = [
-      () => [["read", { id: "a.md" }], page("alpha", cite("One.", "a.md", "Alpha is one."))],
+      () => [["read", { id: "a.md" }], beside("alpha", cite("One.", "a.md", "Alpha is one."))],
       () => {
         stop = true;
         return [["done", { document: "a.md" }]];
@@ -302,7 +311,7 @@ describe("the agent on a folder", () => {
 
     // Cut off without a word. A document that changed after it was read is read again.
     await docs.write("a.md", "Alpha is one!");
-    await assert.rejects(dream([[() => [["read", { id: "a.md" }], ["read", { id: "b.md" }], page("beta", cite("Two.", "b.md", "Beta is two.")), ["done", { document: "a.md" }], ["done", { document: "b.md" }]].slice(0, 4) as Ask[], () => new Error("The power went out.")]]), /power/);
+    await assert.rejects(dream([[() => [["read", { id: "a.md" }], ["read", { id: "b.md" }], page("beta", `${cite("Two.", "b.md", "Beta is two.")}\n${cite("One.", "a.md", "Alpha")}`), ["done", { document: "a.md" }], ["done", { document: "b.md" }]].slice(0, 4) as Ask[], () => new Error("The power went out.")]]), /power/);
     assert.equal(await memory.read("beta.md"), null);
     // Half of it was saved: the file is there, and nothing knows of it.
     await memory.write("beta.md", "---\ntitle: BETA\n---\n\nhalf\n");
@@ -328,6 +337,28 @@ describe("the agent on a folder", () => {
     assert.deepEqual((await dream()).done, ["b.md"]);
   }));
 
+  it("keeps where to look, and says that a whole document is out of date", desk(async ({ root, docs, memory, agent, dream }) => {
+    await docs.write("old plan.md", "We host on Alpha.");
+    await docs.write("plan.md", "We host on Beta since May.");
+    await docs.write("b.md", "Beside.");
+    agent.tidies = [[() => [["start_page", { text: "- Hosting: [Plan](plan.md)\n- Beside: [B](b.md)" }]]]];
+    const whole: Ask = ["replaced", { document: "old plan.md", by: "plan.md", by_quote: "We host on Beta since May.", reason: "Plan moved the hosting." }];
+    const r = await dream([filing(whole)]);
+    assert.equal(r.open, 1);
+    assert.match((await memory.read("_findings.md"))!, /## Out of date: Plan moved the hosting\.\n\n- Old: \[old plan\]\(old%20plan\.md\), all of it\n- New: \[plan\]\(plan\.md\), line 1/);
+    assert.match((await memory.read("_index.md"))!, /## In one document\n\n- Hosting: \[Plan\]\(plan\.md\)\n- Beside/);
+    // It is told so the next time, from either side. What was moved is followed, and what may not be read is not named.
+    await rename(join(root, "plan.md"), join(root, "hosting.md"));
+    await docs.write("old plan.md", "We host on Alpha. Still.");
+    await dream([filing()], { exclude: ["b.md"] });
+    assert.match(agent.told[0]![1]!, /Out of date as a whole \(\S+\): Plan moved the hosting\. Document hosting\.md holds now/);
+    const index = (await memory.read("_index.md"))!;
+    assert.match(index, /- Hosting: \[Plan\]\(hosting\.md\)/);
+    assert.doesNotMatch(index, /Beside/);
+    await docs.remove("old plan.md");
+    assert.equal((await dream()).open, 0);
+  }));
+
   it("needs a folder of its own", desk(async ({ docs, memory, dream }) => {
     await docs.write("a.md", "Alpha.");
     await memory.write("notes.md", "Mine.");
@@ -341,7 +372,8 @@ describe("the agent on a folder", () => {
     const names = Array.from({ length: 60 }, (_, i) => `a-page-with-quite-a-long-name-${i}`);
     const says = "Alpha is one, and this goes on for long enough to fill the index with a description of every page there is.";
     await docs.write("a.md", says);
-    await dream([filing(...names.map((n) => page(n, cite(says, "a.md", "Alpha is one"))))]);
+    await docs.write("b.md", "Beside.");
+    await dream([filing(...names.map((n) => beside(n, cite(says, "a.md", "Alpha is one"))))]);
     assert.ok((await memory.list()).some((p) => p.startsWith("_index/")));
     for (const n of names.slice(1)) await memory.remove(`${n}.md`);
     await dream();
@@ -370,7 +402,8 @@ describe("an Obsidian vault", () => {
     await docs.write(".obsidian/app.json", "{}");
     await docs.write("People/Ann.md", "Ann likes tea.");
     await docs.write("Private/Bob.md", "Bob.");
-    const tea = (slug: string, id = "") => page(slug, cite("Tea.", "People/Ann.md", "Ann likes tea."), id);
+    await docs.write("b.md", "Beside.");
+    const tea = (slug: string, id = "") => beside(slug, cite("Tea.", "People/Ann.md", "Ann likes tea."), id);
     await dream([[
       () => [["read", { id: "People/Ann.md" }], tea("ann"), tea("bob"), tea("ann-notes")],
       ({ answers }) => {
@@ -381,7 +414,7 @@ describe("an Obsidian vault", () => {
     ]], { exclude: ["Private"] });
     // A note that takes the name of a page later: the page keeps it, and can still be written.
     await docs.write("ann-notes.md", "Ann likes tea.");
-    await dream([[({ text }) => [["read", { id: "People/Ann.md" }], ["read", { id: "ann-notes.md" }], page("ann-notes", cite("She likes tea.", "People/Ann.md", "Ann likes tea."), idOf(text, "ann-notes"))], ({ answers }) => (assert.equal(answers[2]!.refused, undefined, answers[2]!.text), [["done", { document: "ann-notes.md" }]])]], { exclude: ["Private"] });
+    await dream([[({ text }) => [["read", { id: "People/Ann.md" }], ["read", { id: "ann-notes.md" }], beside("ann-notes", cite("She likes tea.", "People/Ann.md", "Ann likes tea."), idOf(text, "ann-notes"))], ({ answers }) => (assert.equal(answers[2]!.refused, undefined, answers[2]!.text), [["done", { document: "ann-notes.md" }]])]], { exclude: ["Private"] });
     assert.match((await memory.read("ann-notes.md"))!, /She likes tea/);
   }));
 
@@ -389,7 +422,8 @@ describe("an Obsidian vault", () => {
     await docs.write(".obsidian/app.json", '{"userIgnoreFilters":["Private/"]}');
     await docs.write("Ann.md", "Ann likes tea.");
     await docs.write("Private/x.md", "x");
-    await dream([filing(page("tea", cite("Tea.", "Ann.md", "Ann likes tea.")))]);
+    await dream([filing()]);
+    await memory.write("tea.md", `---\ntitle: TEA\n---\n\n${cite("Tea.", "Ann.md", "Ann likes tea.")}\n`);
     await rename(join(root, "Ann.md"), join(root, "Private/Ann.md"));
     const r = await dream();
     assert.deepEqual([r.live, existsSync(join(memory.root, "tea.md"))], [0, false]);

@@ -221,18 +221,17 @@ export const isUpcoming = (d: Disagreement, today: string): boolean => !!d.from 
 
 /**
  * A disagreement, with which of its sides rest on a change nobody has accepted
- * yet. Such a change does not make another document outdated by itself: a
- * person has to choose, once its day has come. It is worked out on every run, because accepting a
- * change does not change the text.
+ * yet. The newer one stands all the same: the correction it leads to is one
+ * more change a person can reject, and says what it rests on. It is worked out
+ * on every run, because accepting a change does not change the text.
  */
-export function withAcceptance(d: Disagreement, docs: ReadonlyMap<string, CheckDoc>, today: string): Disagreement {
+export function withAcceptance(d: Disagreement, docs: ReadonlyMap<string, CheckDoc>): Disagreement {
   const sides = d.sides.map((s): DisagreementSide => (isUnaccepted(docs.get(s.docId)!, s.anchor.exact) ? { ...s, unaccepted: true } : s));
   const waiting = sides.filter((s) => s.unaccepted);
-  if (!waiting.length) return d;
-  const how = `${d.how} ${waiting.map((s) => `What ${s.title} says is not accepted yet.`).join(" ")}`;
-  if (isUpcoming(d, today) || !waiting.some((s) => s.role === "cause")) return { ...d, how, sides };
-  return { ...d, how, kind: "conflict", sides: sides.map((s) => ({ ...s, role: "side" })) };
+  return waiting.length ? { ...d, how: `${d.how} ${waiting.map((s) => notAccepted(s.title)).join(" ")}`, sides } : d;
 }
+
+export const notAccepted = (title: string) => `What ${title} says is not accepted yet.`;
 
 /**
  * At most one correction for a passage. Each was written alone, so a second

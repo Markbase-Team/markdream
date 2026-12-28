@@ -1,9 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { isUpcoming, oneCorrectionEach, parseCompare, withAcceptance, type CheckDoc } from "../check/prompts.ts";
+import { isUpcoming, notAccepted, oneCorrectionEach, parseCompare, withAcceptance, type CheckDoc } from "../check/prompts.ts";
 import { anchorOf, isUnaccepted, looseAnchorOf } from "../anchor.ts";
 import { citationsOf, linkOf, markPage } from "../dream/page.ts";
 import { slugOf } from "../dream/prompts.ts";
-import { findingOf } from "../findings.ts";
+import { findingOf, replacedFinding, type Replaced } from "../findings.ts";
 import type { JsonObject } from "../json.ts";
 import { idOf, linesOf } from "../markdown.ts";
 import { inPool, StoppedError } from "../pool.ts";
@@ -12,8 +12,8 @@ import { ModelAnswerError } from "../models/anthropic.ts";
 import { schemaProblem } from "../schema.ts";
 import { SourceRefusal, type FileEntry, type AgentSource, type OpenFinding, type PageEntry, type SourceFile } from "../sources/vault.ts";
 import type { Disagreement, Finding } from "../types.ts";
-import { AGENT_SYSTEM, FIND_SYSTEM, FIND_TOOLS, JUDGE_SYSTEM, JUDGE_TOOLS, PAGES_SYSTEM, PAGES_TOOLS, TOOLS } from "./prompt.ts";
-import { lostWithout, problemsOf, staleLines, uncitedLines, withoutNotes, type CitedTexts } from "./rules.ts";
+import { AGENT_SYSTEM, FIND_SYSTEM, FIND_TOOLS, JUDGE_SYSTEM, JUDGE_TOOLS, PAGES_SYSTEM, PAGES_TOOLS, TIDY_SYSTEM, TIDY_TOOLS, TOOLS } from "./prompt.ts";
+import { docLink, docsIn, growsTooLong, isTooLong, lostWithout, lostWithoutPerson, pageLinksOf, PAGE_LINES, problemsOf, relinked, sourcesOf, staleLines, startNow, startProblem, uncitedLines, withoutNotes, type CitedTexts, type LeadsTo } from "./rules.ts";
 
 // The dream as an agent. It is told which documents changed, looks at what it
 // chooses, and writes its pages and what it found into the run. It changes
@@ -30,6 +30,10 @@ import { lostWithout, problemsOf, staleLines, uncitedLines, withoutNotes, type C
 // documents have three conversations: the first model reads and notes what may
 // disagree, the judge is shown only those passages and rules on them, and the
 // first model writes the pages and is told what was found.
+//
+// At the end the pages are looked at together, so that there are few and each
+// is short, and it writes where a reader starts. Code sees to what must hold
+// whatever the model did: no page says only what one document says.
 
 /** Why the agent ended before it was through. */
 export type EndedBy = "limit" | "model" | null;
@@ -50,11 +54,13 @@ export interface AgentResult {
   /** Documents it tried and did not finish. */
   failed: { id: string; error: string }[];
   endedBy: EndedBy;
+  /** Where a reader starts: a line for each topic, with the page or the document it is in. Empty when there is nothing to lead to. */
+  start: string[];
 }
 
 /** One answer of the model, for a log. */
 export interface AgentReply {
-  step: "find" | "judge" | "pages" | "both";
+  step: "find" | "judge" | "pages" | "both" | "tidy";
   calls: { tool: string; refused: string | null }[];
 }
 
@@ -97,10 +103,18 @@ const MOST_FOUND = 20;
 const CLOSEST = 8;
 /** Characters before and after a passage that the judge is shown. */
 const AROUND = 700;
+/** Documents of this run named when the pages are tidied. */
+const DOCS_NAMED = 200;
+/** The page a reader starts at, for the vaults that keep it as one. Code writes it, so the model has no page of this name. */
+export const START_SLUG = "start-here";
+/** And the heading its lines are under. What is above it is the vault's own. */
+export const START_HEADING = "## Where to look";
 /** What a model writes for the version when it means the text as it is now. */
 const NO_VERSION = /^(""|''|current|latest|now|none|null|empty)$/i;
 /** Tools that only look. */
 const LOOKS = new Set(["list", "search", "read", "history"]);
+/** How much of a page is from one document when it is said to be nearly all. */
+const MOSTLY = 0.8;
 /** Files read at the same time. */
 const LANES = 8;
 
@@ -119,6 +133,16 @@ interface Work {
   pages: { [id: string]: AgentPage };
   found: Disagreement[];
   settled: string[];
+  /** Whole documents that are out of date. */
+  replaced: Replaced[];
+  /** What it was told a disagreement is about, with the reason all reports of it have. */
+  about: { [about: string]: string };
+  /** The documents it was through with, to say where to look. */
+  read: { id: string; title: string }[];
+  /** Pages it put away because one document says what they said. */
+  toDocument: { [slug: string]: { docId: string; title: string } };
+  start?: string[];
+  tidied?: true;
   // Only when judging has a model of its own.
   /** Documents that were compared with the others, and what was noted. */
   compared?: string[];
@@ -195,7 +219,7 @@ const ruledOn = ({ newer }: OpenFinding) => (newer ? ` One replaced the other, s
 export class VaultAgent {
   private readonly o: AgentOptions;
   private readonly today: string;
-  private work: Work = { done: [], failed: [], pages: {}, found: [], settled: [] };
+  private work: Work = { done: [], failed: [], pages: {}, found: [], settled: [], replaced: [], about: {}, read: [], toDocument: {} };
   /** The dream's pages by id, as the vault has them. */
   private pages = new Map<string, PageEntry>();
   /** What this conversation has read: files as they are, and older texts of them. */
@@ -209,6 +233,8 @@ export class VaultAgent {
   /** What was spent when the few documents at hand were begun, and the most that any few needed to be left. */
   private began = 0;
   private needed = 0;
+  /** It looks at the pages together: what is in a document may go from them. */
+  private tidying = false;
 
   constructor(options: AgentOptions) {
     this.o = options;
@@ -217,7 +243,7 @@ export class VaultAgent {
 
   async run(): Promise<AgentResult> {
     const kept = await this.o.files.read(WORK_FILE);
-    if (kept !== null) this.work = JSON.parse(kept) as Work;
+    if (kept !== null) this.work = { ...this.work, ...(JSON.parse(kept) as Partial<Work>) };
     this.pages = new Map((await this.o.source.pages()).map((p) => [p.id, p]));
     const past = new Set([...this.work.done, ...this.work.failed.map((f) => f.id)]);
     const through = () => this.work.done.length + this.work.failed.length;
@@ -247,8 +273,114 @@ export class VaultAgent {
       this.o.onProgress?.(through(), total);
       if (endedBy) break;
     }
-    const { found, settled, done, failed } = this.work;
-    return { pages: this.changedPages(), findings: oneCorrectionEach(found).map((d) => findingOf(d, this.today)), settled, done, failed, endedBy };
+    if (!this.o.source.over) await this.tidy(endedBy === null);
+    const { found, settled, replaced, done, failed, start } = this.work;
+    // A person reads that a document is out of date as a whole, and not each of its passages as well.
+    const whole = new Set(replaced.map((r) => r.docId));
+    const passages = oneCorrectionEach(found.filter((d) => !d.sides.some((s) => whole.has(s.docId))));
+    return { pages: this.changedPages(), findings: [...replaced.map(replacedFinding), ...passages.map((d) => findingOf(d, this.today))], settled, done, failed, endedBy, start: start ?? (await this.lastStart()) };
+  }
+
+  /** Look at all pages together, once whatever changed was read, and leave fewer. `ask`: the model may be asked. */
+  private async tidy(ask: boolean): Promise<void> {
+    if (this.work.tidied || this.work.done.length === 0) return;
+    this.forget();
+    this.tidying = true;
+    if (ask && this.work.read.length > 0) await this.askToTidy();
+    await this.tidyByRule();
+    this.work.tidied = true;
+    await this.keep();
+  }
+
+  private async askToTidy(): Promise<void> {
+    const { model } = this.o;
+    const chat = model.open(TIDY_SYSTEM, TIDY_TOOLS);
+    try {
+      let next: string | ToolAnswer[] = await this.toTidy();
+      for (let turn = 0; turn < MAX_TURNS; turn++) {
+        const calls = await this.say(chat, next);
+        if (calls.length === 0) break;
+        next = await this.answers(calls, [], { model, system: TIDY_SYSTEM, tools: TIDY_TOOLS, through: [], step: "tidy" });
+      }
+    } catch (e) {
+      // Every page is whole after each change, so what was not tidied waits for the next run.
+      if (!(e instanceof LimitReached) && !(e instanceof ModelAnswerError)) throw e;
+    } finally {
+      chat.close();
+    }
+  }
+
+  /** What tidying begins with: each page with how long it is and what it rests on, and the documents of this run. */
+  private async toTidy(): Promise<string> {
+    const live = this.livePages();
+    await inPool(live.filter((p) => p.text === undefined), LANES, async (p) => void (await this.fileOf(p.id)));
+    const pages: string[] = [];
+    for (const p of live.slice(-PAGES_NAMED)) {
+      const text = await this.textOfPage(p.id);
+      const sources = sourcesOf(text);
+      const all = sources.reduce((n, s) => n + s.lines, 0);
+      const most = sources[0] && sources[0].lines / all >= MOSTLY ? `, nearly all of it from ${sources[0].docId}` : "";
+      pages.push(`- ${p.slug} | ${p.title} | ${p.id} | ${linesOf(text).filter((l) => l.trim()).length} lines${isTooLong(text) ? ", too long" : ""}, from ${sources.length} documents${most}`);
+    }
+    const start = await this.lastStart();
+    return [
+      `Today is ${this.today}.`,
+      `Pages (name | title | id | how long, and from what):\n${pages.join("\n") || "(none)"}`,
+      `Documents read just now:\n${this.work.read.slice(0, DOCS_NAMED).map((d) => `- ${docLink(d.id, d.title)}`).join("\n")}`,
+      ...(this.work.replaced.length ? [`Out of date as a whole, so lead nobody there:\n${this.work.replaced.map((r) => `- ${r.docId}: ${r.reason}`).join("\n")}`] : []),
+      ...(start.length ? [`Where to look, as it was:\n${start.join("\n")}`] : []),
+    ].join("\n\n");
+  }
+
+  /** What holds whatever the model did: a page that says only what one document says goes, and no link leads to a page that is gone. */
+  private async tidyByRule(): Promise<void> {
+    for (const { id, slug } of this.livePages()) {
+      const text = await this.textOfPage(id);
+      const [only, ...others] = sourcesOf(text);
+      const doc = only && others.length === 0 && uncitedLines(text).length === 0 ? await this.fileOf(only.docId) : null;
+      if (!doc) continue;
+      this.work.toDocument[slug] = { docId: doc.id, title: doc.title };
+      this.drop(id, null);
+    }
+    const went = new Map<string, LeadsTo>(this.changedPages().flatMap((p) => (p.status === "live" ? [] : [[p.slug, p.into ? { slug: p.into.slug } : null]])));
+    for (const [slug, doc] of Object.entries(this.work.toDocument)) went.set(slug, doc);
+    for (const p of this.livePages()) went.delete(p.slug);
+    const leads = (slug: string) => went.get(slug);
+    for (const { id, slug, title } of this.livePages()) {
+      const text = await this.textOfPage(id);
+      const next = relinked(text, leads);
+      if (next !== text) this.work.pages[id] = { id, status: "live", slug, title, text: next, ...(this.pages.has(id) && { base: (await this.fileOf(id))!.text }) };
+    }
+    const lines = this.work.start ?? (await this.lastStart());
+    const docs = [...lines.flatMap(docsIn), ...Object.values(this.work.toDocument).map((d) => d.docId)];
+    this.work.start = startNow(lines, this.livePages(), leads, await this.opens(docs));
+  }
+
+  /** Which of these documents can be read. */
+  private async opens(ids: readonly string[]): Promise<(id: string) => boolean> {
+    await inPool([...new Set(ids)], LANES, async (id) => void (await this.fileOf(id)));
+    return (id) => this.files.get(id)?.kind === "document";
+  }
+
+  /** Where a reader started, as the last run left it. */
+  private async lastStart(): Promise<string[]> {
+    if (this.o.source.start) return this.o.source.start();
+    const page = [...this.pages.values()].find((p) => !p.deleted && slugIn(p.path) === START_SLUG);
+    const lines = page ? linesOf((await this.fileOf(page.id))?.text ?? "") : [];
+    const at = lines.indexOf(START_HEADING);
+    return at === -1 ? [] : lines.slice(at + 1).filter((l) => l.startsWith("- "));
+  }
+
+  private async startPage(text: string): Promise<string> {
+    const lines = linesOf(text).map((l) => l.trim()).filter(Boolean);
+    const live = new Set(this.livePages().map((p) => p.slug));
+    const problem = startProblem(lines, (slug) => live.has(slug), await this.opens(lines.flatMap(docsIn)));
+    if (problem) throw new Refusal("not where to look", `Nothing was saved. ${problem}`);
+    this.work.start = lines;
+    await this.keep();
+    const named = new Set(lines.flatMap(pageLinksOf));
+    const left = [...live].filter((slug) => !named.has(slug));
+    return `Saved.${left.length ? ` These pages are not named, and are added at the end: ${left.join(", ")}.` : ""}`;
   }
 
   /** Check a few changed documents, and bring the pages up to date with them: in one conversation, or in two when each has a model. */
@@ -290,12 +422,9 @@ export class VaultAgent {
   /** Work through a few changed documents. Says why it ended before they were done, when the run may not go on for that. */
   private async converse(docs: readonly ChangedDoc[], part: Part): Promise<EndedBy> {
     if (!docs.length) return null;
-    this.files = new Map();
-    this.older = new Map();
+    this.forget();
     // The judge is shown what it needs of each.
     this.seen = new Set(docs.filter((d) => d.state === "deleted" || part.step === "judge").map((d) => d.id));
-    this.open = new Set();
-    this.persons = new Set();
     const left = () => docs.filter((d) => !part.through.includes(d.id));
     let error = "The dream did not finish with it.";
     let end: EndedBy = null;
@@ -333,6 +462,14 @@ export class VaultAgent {
     return end;
   }
 
+  /** A conversation begins with nothing read. */
+  private forget(): void {
+    this.files = new Map();
+    this.older = new Map();
+    this.open = new Set();
+    this.persons = new Set();
+  }
+
   /** Ask the model, unless the answer could cost more than is left. */
   private async say(chat: AgentChat, next: string | ToolAnswer[]): Promise<ToolCall[]> {
     const most = chat.atMost(next);
@@ -366,8 +503,12 @@ export class VaultAgent {
       changed.push(d.state === "deleted" ? `Document ${d.id} was deleted. What pages say from it is in no document any more, so it moves to History or goes.\n${cited}` : `${about(d)}\n${cited}`);
     }
     const disagree = this.o.model.checker ? this.work.found.filter((f) => f.sides.some((s) => docs.some((d) => d.id === s.docId))) : [];
+    const whole = this.work.replaced.filter((r) => docs.some((d) => d.id === r.docId || d.id === r.by.docId));
+    const outOfDate: string[] = [];
+    for (const r of whole) outOfDate.push(`- ${r.docId}: ${r.reason} Document ${r.by.docId} holds now.${named(await this.pagesCiting(r.docId))}`);
+    const replaced = outOfDate.length ? `\n\nOut of date as a whole. Pages say nothing from these any more:\n${outOfDate.join("\n")}` : "";
     const found = disagree.length ? `\n\nWhat was found to disagree:\n\n${disagree.map((d) => foundLines(d, this.today)).join("\n\n")}` : "";
-    return `${today}Pages (name | title | id):\n${outline}\n\nDocuments that changed:\n\n${changed.join("\n\n")}${found}`;
+    return `${today}Pages (name | title | id):\n${outline}\n\nDocuments that changed:\n\n${changed.join("\n\n")}${replaced}${found}`;
   }
 
   /** What there is to rule on about some documents: what was noted, what is open, and what was reported already. */
@@ -389,13 +530,17 @@ export class VaultAgent {
     const shown = (sides: Note["sides"]) =>
       sides.map(({ docId, quote, also }) => {
         const text = around(this.files.get(docId)?.text ?? "", quote);
+        if (!quote) return `All of ${docId}.`;
         return `In ${docId}: ${JSON.stringify(quote)}${text === null ? "\nThis passage is not in it any more." : `${also.length ? `\nIt says so here too: ${also.map((q) => JSON.stringify(q)).join(", ")}` : ""}\nAround it:\n<<<\n${text}\n>>>`}`;
       }).join("\n");
+    const issues = Object.entries(this.work.about).map(([about, reason]) => `- ${about}: ${reason}`);
     const reported = this.work.found.filter((d) => d.sides.every((s) => named.has(s.docId)));
     return [
       ...others,
       ...notes.map((n, i) => `Note ${i + 1}: ${n.why}\n${shown(n.sides)}`),
       ...[...open].map(([id, f]) => `Open disagreement ${id}: ${f.reason}\n${shown(f.sides)}`),
+      ...this.work.replaced.filter((r) => named.has(r.docId)).map((r) => `Document ${r.docId} was reported as out of date as a whole: ${r.reason}`),
+      ...(issues.length ? [`What was reported in this run, by about:\n${issues.join("\n")}`] : []),
       ...(reported.length ? [`Reported already:\n\n${reported.map((d) => foundLines(d, this.today)).join("\n\n")}`] : []),
     ].join("\n\n");
   }
@@ -462,6 +607,10 @@ export class VaultAgent {
         return this.note(input, text("a"), text("b"));
       case "report":
         return this.report(input, text("a"), text("b"));
+      case "replaced":
+        return this.replaced(text("document"), text("by"), input.by_quote as string, text("reason"));
+      case "start_page":
+        return this.startPage(text("text"));
       default:
         return this.settle(text("finding"));
     }
@@ -506,7 +655,8 @@ export class VaultAgent {
     const notes = [
       `Document "${file.title}", changed ${file.updatedAt.slice(0, 10)}. Cite it as [${file.title.replace(/[[\]]/g, "")}](${linkOf(id)}).`,
       ...(file.acceptedText === undefined ? [] : ["Some of its text is a change nobody has accepted yet. Read it like the rest. A line that rests on such a passage gets a note above it by itself."]),
-      ...open.map((f) => `Open disagreement ${f.id}: ${f.reason}${ruledOn(f)} Here: ${JSON.stringify(f.quote)}. In document ${f.other.id}: ${JSON.stringify(f.other.quote)}`),
+      ...(file.holds ? ["It was said to be out of date as a whole, and a person says it still holds."] : []),
+      ...open.map((f) => !f.quote ? `Out of date as a whole (${f.id}): ${f.reason} Document ${f.other.id} holds now. Pages say nothing from this one, and its passages are not reported.` : !f.other.quote ? `Document ${f.other.id} is out of date as a whole (${f.id}), and this one replaced it: ${f.reason}` : `Open disagreement ${f.id}: ${f.reason}${ruledOn(f)} Here: ${JSON.stringify(f.quote)}. In document ${f.other.id}: ${JSON.stringify(f.other.quote)}`),
     ];
     return `${notes.join("\n")}${partOf(file.text, from)}`;
   }
@@ -527,6 +677,7 @@ export class VaultAgent {
   private async writePage(id: string, name: string, title: string, given: string): Promise<string> {
     if (id && !this.livePage(id)) throw new Refusal("not a page", NOT_A_PAGE);
     const slug = slugOf(name);
+    if (slug === START_SLUG) throw new Refusal("name of the first page", "The page of this name is written for you, from start_page. Choose another name.");
     if (!slug || !title) throw new Refusal("no name or title", "A page needs a slug of English words, and a title.");
     const taken = this.livePages().find((p) => p.slug === slug && p.id !== id);
     if (taken) throw new Refusal("name of another page", `Another page has this name: ${taken.id}. Write on it, or choose a name that says how this one differs.`);
@@ -554,6 +705,8 @@ export class VaultAgent {
     const problems = problemsOf(body, was, this.persons, textsOf);
     if (problems.length) throw new Refusal(countOf(problems.map((p) => p.why)), `Nothing was saved.\n${some(problems.map((p) => p.text), 10)}`);
     if (citationsOf(body).length === 0) throw new Refusal("nothing cited", "Nothing was saved: the page would say nothing from a document. Archive it, or merge it into another.");
+    if (growsTooLong(body, was)) throw new Refusal("page too long", `Nothing was saved: a page is at most ${PAGE_LINES} short lines. Keep what matters most, and leave the rest in its document.`);
+    if (!this.livePage(id) && sourcesOf(body).length < 2) throw new Refusal("one document says it all", "Nothing was made: this page would say only what one document says, and its reader can open that one. Make a page when a topic is spread over several documents: search for the others, and cite them.");
     const text = markPage(body, [], new Set(), this.today, (c) => {
       const doc = this.files.get(c.docId);
       return !!doc && isUnaccepted(doc, c.quote);
@@ -573,13 +726,21 @@ export class VaultAgent {
     if (!page || target === undefined) throw new Refusal("not a page", NOT_A_PAGE);
     if (id === into) throw new Refusal("merged into itself", "A page cannot be merged into itself.");
     const [text, there] = [await this.textOfPage(id), into === null ? "" : await this.textOfPage(into)];
-    const lost = lostWithout(text, there, await this.textsFor(text));
+    const lost = this.tidying ? lostWithoutPerson(text, there) : lostWithout(text, there, await this.textsFor(text));
     if (lost.length) throw new Refusal("lines would be lost", `${into === null ? "This page still has lines that hold" : "The other page does not have these lines yet"}:\n${some(lost, 10)}`);
-    // One made in this run was never in the vault.
-    if (this.pages.has(id)) this.work.pages[id] = { id, status: into === null ? "archived" : "merged", slug: page.slug, title: page.title, into: into === null ? null : { id: into, slug: "" } };
-    else delete this.work.pages[id];
+    const [only, ...others] = sourcesOf(text);
+    const doc = into === null && only && others.length === 0 ? await this.fileOf(only.docId) : null;
+    if (doc) this.work.toDocument[page.slug] = { docId: doc.id, title: doc.title };
+    this.drop(id, into);
     await this.keep();
     return "Put away.";
+  }
+
+  private drop(id: string, into: string | null): void {
+    const { slug, title } = this.livePage(id)!;
+    // One made in this run was never in the vault.
+    if (this.pages.has(id)) this.work.pages[id] = { id, status: into === null ? "archived" : "merged", slug, title, into: into === null ? null : { id: into, slug: "" } };
+    else delete this.work.pages[id];
   }
 
   // Saying what is wrong in documents.
@@ -609,11 +770,36 @@ export class VaultAgent {
     const [docA, docB] = await this.bothOf(a, b);
     const [raw] = parseCompare({ pairs: [{ pair: 1, findings: [input] }] }, docA, docB);
     if (!raw) throw new Refusal("quote not in its document", `Nothing was saved: ${looseAnchorOf(docA.text, input.a_quote as string) ? "b_quote is not in b" : "a_quote is not in a"}, character for character.`);
-    const found = withAcceptance(raw, new Map([docA, docB].map((d) => [d.id, d])), this.today);
+    for (const doc of [docA, docB]) {
+      if (await this.isReplaced(doc.id)) throw new Refusal("document out of date as a whole", `Nothing was saved: ${doc.id} is out of date as a whole, and its reader is told so. Report nothing about its passages.`);
+    }
+    const about = (input.about as string).replace(/\s+/g, " ").trim().toLowerCase();
+    // One thing that is wrong in many documents is one thing to a person, so it is said in the same words of each.
+    if (about) raw.how = this.work.about[about] ??= raw.how;
+    const found = withAcceptance(raw, new Map([docA, docB].map((d) => [d.id, d])));
     this.work.found = [...this.work.found.filter((d) => d.id !== found.id), found];
     await this.keep();
     const unsafe = raw.sides.filter((s, i) => s.role !== "cause" && s.correction === undefined && (input[i === 0 ? "a_correction" : "b_correction"] as string).trim());
     return `Saved.${unsafe.map((s) => ` The correction of ${JSON.stringify(s.title)} was left out: its quote must be there once, word for word, and it may bring in no number that the other document does not have. A person will word it.`).join("")}`;
+  }
+
+  private async isReplaced(id: string): Promise<boolean> {
+    return this.work.replaced.some((r) => r.docId === id) || (await this.openOn(id)).some((f) => !f.quote);
+  }
+
+  private async replaced(document: string, by: string, quote: string, reason: string): Promise<string> {
+    const [old, next] = await this.bothOf(document, by);
+    const anchor = looseAnchorOf(next.text, quote);
+    if (!anchor) throw new Refusal("quote not in its document", "Nothing was saved: by_quote is not in by, character for character.");
+    if ((await this.fileOf(document))!.holds) throw new Refusal("a person says it holds", "Nothing was saved: a person said that this document still holds. Report the passages that are wrong instead.");
+    if (await this.isReplaced(by)) throw new Refusal("replaced by one out of date", `Nothing was saved: ${by} is out of date as a whole itself. Name the document that holds now.`);
+    const waits = isUnaccepted(next, anchor.exact) ? ` ${notAccepted(next.title)}` : "";
+    const id = idOf("whole", document, by);
+    // What was open about its passages is said by this.
+    for (const f of await this.openOn(document)) if (f.id !== id) this.work.settled.push(f.id);
+    this.work.replaced = [...this.work.replaced.filter((r) => r.docId !== document), { id, docId: document, title: old.title, by: { docId: by, title: next.title, anchor }, reason: `${reason}${waits}` }];
+    await this.keep();
+    return "Saved.";
   }
 
   private async settle(id: string): Promise<string> {
@@ -629,7 +815,11 @@ export class VaultAgent {
     if (!this.seen.has(id)) throw new Refusal("not read", "You have not read it.");
     if (!had.has(id)) throw new Refusal("read in the same reply", "You asked to read it in this same reply, so you had not seen it yet. Do what it needs, and then call done.");
     if (missed) throw new Refusal("a write in the same reply was refused", "Something else you asked for in this same reply was refused. Read why and put it right. Then call done again.");
-    if (!through.includes(id)) through.push(id);
+    if (!through.includes(id)) {
+      through.push(id);
+      const doc = docs.find((d) => d.id === id)!;
+      if (through === this.work.done && doc.state === "changed") this.work.read.push({ id, title: doc.title });
+    }
     await this.keep();
     return "Good.";
   }
@@ -640,7 +830,7 @@ export class VaultAgent {
 
   /** Every page there is now. `text` only of the ones this run wrote. */
   private livePages(): { id: string; slug: string; title: string; text?: string }[] {
-    const kept = [...this.pages.values()].filter((p) => !p.deleted && !this.work.pages[p.id]).map((p) => ({ id: p.id, slug: slugIn(p.path), title: p.title }));
+    const kept = [...this.pages.values()].filter((p) => !p.deleted && !this.work.pages[p.id] && slugIn(p.path) !== START_SLUG).map((p) => ({ id: p.id, slug: slugIn(p.path), title: p.title }));
     return [...kept, ...Object.values(this.work.pages).filter((p) => p.status === "live")];
   }
 
@@ -700,6 +890,8 @@ export class VaultAgent {
 
 /** Reasons with how often each is there: "no citation (3), quote not in its document (1)". */
 const countOf = (whys: readonly string[]) => [...new Set(whys)].map((w) => `${w} (${whys.filter((x) => x === w).length})`).join(", ");
+
+const named = (pages: readonly { id: string; slug: string }[]) => (pages.length ? ` Pages that cite it: ${pages.map((p) => `${p.slug} (${p.id})`).join(", ")}` : "");
 
 /** Whether a document is in a note that nobody ruled on yet. */
 const isOpenOn = (n: Note, id: string) => !n.ruled && n.sides.some((s) => s.docId === id);
