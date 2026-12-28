@@ -42,7 +42,7 @@ export class ScriptedAgent implements AgentModel {
         const text = typeof next === "string" ? next : next.map((a) => a.text).join("\n");
         told.push(text);
         this.onUsage({ task: "agent", model: this.model, inputTokens: 0, outputTokens: this.tokens, cacheReadTokens: 0, cacheWriteTokens: 0, ms: 1 });
-        const asked = script ? ((await script[turn]?.({ text, answers })) ?? []) : turn === 0 ? idsIn(text).flatMap((id): Ask[] => [["read", { id }], ["done", { document: id }]]) : [];
+        const asked = script ? ((await script[turn]?.({ text, answers })) ?? []) : unscripted(turn, told[0]!);
         turn++;
         if (asked instanceof Error) throw asked;
         return asked.map(([name, input], i) => ({ id: `t${turn}-${i}`, name, input: { ...blank(name), ...input } }));
@@ -50,6 +50,9 @@ export class ScriptedAgent implements AgentModel {
     };
   }
 }
+
+/** Every document is read, and then done. */
+const unscripted = (turn: number, opening: string): Ask[] => (turn > 1 ? [] : idsIn(opening).map((id): Ask => (turn === 0 ? ["read", { id }] : ["done", { document: id }])));
 
 /** The documents a conversation begins with. */
 export const idsIn = (text: string) => [...text.matchAll(/^Document (?:"[^"]*", id (.+?), at |(.+?) was deleted)/gm)].map((m) => (m[1] ?? m[2])!);

@@ -50,6 +50,12 @@ export interface AgentResult {
   endedBy: EndedBy;
 }
 
+/** One answer of the model, for a log. */
+export interface AgentReply {
+  step: "check" | "pages" | "both";
+  calls: { tool: string; refused: string | null }[];
+}
+
 export interface AgentOptions {
   source: AgentSource;
   model: AgentModel;
@@ -61,6 +67,8 @@ export interface AgentOptions {
   spent: () => number;
   now?: (() => Date) | undefined;
   onProgress?: (done: number, total: number) => void;
+  /** Told of each answer of the model: the tools it asked for, and why one was refused. In our words only, with nothing of a document. */
+  onReply?: ((reply: AgentReply) => void) | undefined;
   /** Asked when it is through with a document. Once true, it ends with a StoppedError, and the next worker goes on from there. */
   stopping?: () => boolean;
 }
@@ -81,6 +89,8 @@ const READ_CHARS = 60_000;
 /** Pages named at the start of a conversation. The others are found by searching. */
 const PAGES_NAMED = 200;
 const MOST_FOUND = 20;
+/** Tools that only look. */
+const LOOKS = new Set(["list", "search", "read", "history"]);
 /** Files read at the same time. */
 const LANES = 8;
 
@@ -102,13 +112,19 @@ interface Part {
   tools: readonly ToolSpec[];
   /** The documents it is through with. */
   through: string[];
-  checks: boolean;
+  step: AgentReply["step"];
 }
 
 type ChangedDoc = (FileEntry & { state: "changed" }) | { id: string; state: "deleted" };
 
-/** A tool does not do what it was asked. The model reads why, and tries again. */
-class Refusal extends Error {}
+/** A tool does not do what it was asked. The model reads why, and tries again. `why` is for the log, so it holds nothing of a document. */
+class Refusal extends Error {
+  readonly why: string;
+  constructor(why: string, message: string) {
+    super(message);
+    this.why = why;
+  }
+}
 class LimitReached extends Error {}
 
 const NOT_A_PAGE = "There is no page with this id. You cannot write a document: report what is wrong in it.";
@@ -170,15 +186,15 @@ export class VaultAgent {
   private async workOn(docs: readonly ChangedDoc[]): Promise<EndedBy> {
     const { model } = this.o;
     const { done } = this.work;
-    if (!model.checker) return this.converse(docs, { model, system: AGENT_SYSTEM, tools: TOOLS, through: done, checks: false });
+    if (!model.checker) return this.converse(docs, { model, system: AGENT_SYSTEM, tools: TOOLS, through: done, step: "both" });
     const checked = (this.work.checked ??= []);
     // Of a deleted document nothing is left to compare.
     const toCheck = docs.filter((d) => d.state === "changed" && !checked.includes(d.id));
-    const end = toCheck.length ? await this.converse(toCheck, { model: model.checker, system: CHECK_SYSTEM, tools: CHECK_TOOLS, through: checked, checks: true }) : null;
+    const end = toCheck.length ? await this.converse(toCheck, { model: model.checker, system: CHECK_SYSTEM, tools: CHECK_TOOLS, through: checked, step: "check" }) : null;
     // One that could not be checked is not done, so the next run gets all of it again.
     const rest = docs.filter((d) => d.state === "deleted" || checked.includes(d.id));
     if (end === "limit" || !rest.length) return end;
-    return (await this.converse(rest, { model, system: PAGES_SYSTEM, tools: PAGES_TOOLS, through: done, checks: false })) ?? end;
+    return (await this.converse(rest, { model, system: PAGES_SYSTEM, tools: PAGES_TOOLS, through: done, step: "pages" })) ?? end;
   }
 
   /** Work through a few changed documents. Says why it ended before they were done, when the run may not go on for that. */
@@ -199,8 +215,7 @@ export class VaultAgent {
         const calls = await this.say(chat, next);
         if (calls.length > 0) {
           const before = part.through.length;
-          next = [];
-          for (const call of calls) next.push(await this.answer(call, docs, part));
+          next = await this.answers(calls, docs, part);
           if (part.through.length > before && left().length > 0 && this.o.stopping?.()) throw new StoppedError("The agent was stopped between two documents.");
         } else {
           if (reminded) break;
@@ -230,9 +245,9 @@ export class VaultAgent {
   }
 
   /** What a conversation begins with: the pages there are, and the documents to work through with the pages that cite them. */
-  private async opening(docs: readonly ChangedDoc[], { checks }: Part): Promise<string> {
+  private async opening(docs: readonly ChangedDoc[], { step }: Part): Promise<string> {
     const about = (d: ChangedDoc & { state: "changed" }) => `Document "${d.title}", id ${d.id}, at ${d.path}, changed ${d.updatedAt.slice(0, 10)}\nIt begins: ${JSON.stringify(cut(d.opens, 300))}`;
-    if (checks) return `Today is ${this.today}.\n\nDocuments that changed:\n\n${docs.map((d) => about(d as ChangedDoc & { state: "changed" })).join("\n\n")}`;
+    if (step === "check") return `Today is ${this.today}.\n\nDocuments that changed:\n\n${docs.map((d) => about(d as ChangedDoc & { state: "changed" })).join("\n\n")}`;
     const live = this.livePages();
     const outline = live.length > PAGES_NAMED ? `There are ${live.length} pages. Search for the ones you need.` : live.map((p) => `- ${p.slug} | ${p.title} | ${p.id}`).join("\n") || "(none yet)";
     const changed: string[] = [];
@@ -246,21 +261,41 @@ export class VaultAgent {
     return `Today is ${this.today}.\n\nPages (name | title | id):\n${outline}\n\nDocuments that changed:\n\n${changed.join("\n\n")}${found}`;
   }
 
-  private async answer(call: ToolCall, docs: readonly ChangedDoc[], part: Part): Promise<ToolAnswer> {
+  /**
+   * Answer every call of one reply, in its order. The model wrote them all
+   * before it saw any answer, so done is heard last, and holds only when it
+   * had seen the document and nothing it wrote beside it was refused.
+   */
+  private async answers(calls: readonly ToolCall[], docs: readonly ChangedDoc[], part: Part): Promise<ToolAnswer[]> {
+    const had = new Set(this.seen);
+    const told = new Map<ToolCall, { answer: ToolAnswer; why: string | null }>();
+    const [last, first] = [calls.filter((c) => c.name === "done"), calls.filter((c) => c.name !== "done")];
+    for (const call of first) told.set(call, await this.answer(call, docs, part, had, false));
+    const missed = first.some((c) => !LOOKS.has(c.name) && told.get(c)!.why !== null);
+    for (const call of last) told.set(call, await this.answer(call, docs, part, had, missed));
+    const all = calls.map((c) => told.get(c)!);
+    // A name that is no tool's is the model's own words.
+    this.o.onReply?.({ step: part.step, calls: calls.map((c, i) => ({ tool: part.tools.some((t) => t.name === c.name) ? c.name : "unknown", refused: all[i]!.why })) });
+    return all.map((a) => a.answer);
+  }
+
+  private async answer(call: ToolCall, docs: readonly ChangedDoc[], part: Part, had: ReadonlySet<string>, missed: boolean): Promise<{ answer: ToolAnswer; why: string | null }> {
     try {
       const spec = part.tools.find((t) => t.name === call.name);
-      if (!spec) throw new Refusal("There is no such tool.");
+      if (!spec) throw new Refusal("no such tool", "There is no such tool.");
       const problem = schemaProblem(call.input, spec.input, "input");
-      if (problem) throw new Refusal(problem);
-      return { id: call.id, text: await this.use(call.name, call.input as JsonObject, docs, part.through) };
+      if (problem) throw new Refusal("wrong input", problem);
+      const input = call.input as JsonObject;
+      const text = call.name === "done" ? await this.done((input.document as string).trim(), docs, part.through, had, missed) : await this.use(call.name, input);
+      return { answer: { id: call.id, text }, why: null };
     } catch (e) {
-      if (e instanceof Refusal || e instanceof SourceRefusal) return { id: call.id, text: e.message, refused: true };
+      if (e instanceof Refusal || e instanceof SourceRefusal) return { answer: { id: call.id, text: e.message, refused: true }, why: e instanceof Refusal ? e.why : "refused by the vault" };
       throw e;
     }
   }
 
   /** The schema was checked, so every field is there and of its type. */
-  private async use(name: string, input: JsonObject, docs: readonly ChangedDoc[], through: string[]): Promise<string> {
+  private async use(name: string, input: JsonObject): Promise<string> {
     const text = (field: string) => (input[field] as string).trim();
     switch (name) {
       case "list":
@@ -281,10 +316,8 @@ export class VaultAgent {
         return this.putAway(text("page"), null);
       case "report":
         return this.report(input, text("a"), text("b"));
-      case "settle":
-        return this.settle(text("finding"));
       default:
-        return this.done(text("document"), docs, through);
+        return this.settle(text("finding"));
     }
   }
 
@@ -307,12 +340,12 @@ export class VaultAgent {
   }
 
   private async read(id: string, from: number, version: string): Promise<string> {
-    if (version && !/^\d+$/.test(version)) throw new Refusal("version is a number from the file's history.");
+    if (version && !/^\d+$/.test(version)) throw new Refusal("wrong version", "version is a number from the file's history.");
     const page = this.livePage(id);
     const file = version ? await this.o.source.read(id, version) : page ? null : await this.fileOf(id);
     // A page that is not live is one a person deleted, or one that was put away.
     if (file === null || typeof file === "string" || (!version && file.kind === "page")) {
-      if (!page || version) throw new Refusal("There is no such file, or it is not yours to read.");
+      if (!page || version) throw new Refusal("no such file", "There is no such file, or it is not yours to read.");
       const text = withoutNotes(await this.textOfPage(id));
       return `Page "${page.title}", name ${page.slug}, id ${id}.${partOf(text, from)}`;
     }
@@ -333,7 +366,7 @@ export class VaultAgent {
 
   private async history(id: string, before: number): Promise<string> {
     const history = await this.o.source.history(id, before > 0 ? before : null);
-    if (!history) throw new Refusal("There is no such file, or it is not yours to read.");
+    if (!history) throw new Refusal("no such file", "There is no such file, or it is not yours to read.");
     const lines = history.events.map(({ kind, at, actor, fields }) => {
       const version = fields.version === undefined ? "" : `, version ${fields.version}`;
       const said = [fields.text ? `new: ${JSON.stringify(cut(fields.text, 500))}` : "", fields.gone ? `removed: ${JSON.stringify(cut(fields.gone, 500))}` : ""].filter(Boolean).join(" ");
@@ -345,23 +378,24 @@ export class VaultAgent {
   // Writing pages. They stay in the run until it ends.
 
   private async writePage(id: string, name: string, title: string, given: string): Promise<string> {
-    if (id && !this.livePage(id)) throw new Refusal(NOT_A_PAGE);
+    if (id && !this.livePage(id)) throw new Refusal("not a page", NOT_A_PAGE);
     const slug = slugOf(name);
-    if (!slug || !title) throw new Refusal("A page needs a slug of English words, and a title.");
+    if (!slug || !title) throw new Refusal("no name or title", "A page needs a slug of English words, and a title.");
     const taken = this.livePages().find((p) => p.slug === slug && p.id !== id);
-    if (taken) throw new Refusal(`Another page has this name: ${taken.id}. Write on it, or choose a name that says how this one differs.`);
+    if (taken) throw new Refusal("name of another page", `Another page has this name: ${taken.id}. Write on it, or choose a name that says how this one differs.`);
     const clash = this.livePage(id)?.slug === slug ? null : (this.o.source.clashOf?.(slug) ?? null);
-    if (clash !== null) throw new Refusal(`The document ${clash} has this name, and a link to it would open the page. Choose another name.`);
-    if (!id && [...this.pages.values()].some((p) => p.deleted && slugIn(p.path) === slug)) throw new Refusal("A page of this name was put away or deleted by a person. Do not make it again.");
+    if (clash !== null) throw new Refusal("name of a document", `The document ${clash} has this name, and a link to it would open the page. Choose another name.`);
+    if (!id && [...this.pages.values()].some((p) => p.deleted && slugIn(p.path) === slug)) throw new Refusal("page a person deleted", "A page of this name was put away or deleted by a person. Do not make it again.");
     const body = linesOf(given)[0]?.replace(/^#\s+/, "").trim() === title ? linesOf(given).slice(1).join("\n") : given;
     return this.savePage(id || randomUUID(), slug, title, body);
   }
 
   private async editPage(id: string, old: string, next: string): Promise<string> {
     const page = this.livePage(id);
-    if (!page) throw new Refusal(NOT_A_PAGE);
+    if (!page) throw new Refusal("not a page", NOT_A_PAGE);
     const parts = withoutNotes(await this.textOfPage(id)).split(old);
-    if (!old || parts.length !== 2) throw new Refusal(parts.length > 2 && old ? "The page has this passage more than once. Give more of what is around it." : "The page does not have this passage, character for character. Read it again.");
+    if (old && parts.length > 2) throw new Refusal("passage there more than once", "The page has this passage more than once. Give more of what is around it.");
+    if (!old || parts.length !== 2) throw new Refusal("passage not on the page", "The page does not have this passage, character for character. Read it again.");
     return this.savePage(id, page.slug, page.title, parts.join(next));
   }
 
@@ -371,8 +405,8 @@ export class VaultAgent {
     const body = withoutNotes(given).replace(/\n{3,}/g, "\n\n").trim();
     const textsOf = await this.textsFor(`${body}\n${was}`);
     const problems = problemsOf(body, was, this.persons, textsOf);
-    if (problems.length) throw new Refusal(`Nothing was saved.\n${some(problems, 10)}`);
-    if (citationsOf(body).length === 0) throw new Refusal("Nothing was saved: the page would say nothing from a document. Archive it, or merge it into another.");
+    if (problems.length) throw new Refusal(countOf(problems.map((p) => p.why)), `Nothing was saved.\n${some(problems.map((p) => p.text), 10)}`);
+    if (citationsOf(body).length === 0) throw new Refusal("nothing cited", "Nothing was saved: the page would say nothing from a document. Archive it, or merge it into another.");
     const text = markPage(body, [], new Set(), this.today, (c) => {
       const doc = this.files.get(c.docId);
       return !!doc && isUnaccepted(doc, c.quote);
@@ -388,11 +422,11 @@ export class VaultAgent {
   private async putAway(id: string, into: string | null): Promise<string> {
     const page = this.livePage(id);
     const target = into === null ? null : this.livePage(into);
-    if (!page || target === undefined) throw new Refusal(NOT_A_PAGE);
-    if (id === into) throw new Refusal("A page cannot be merged into itself.");
+    if (!page || target === undefined) throw new Refusal("not a page", NOT_A_PAGE);
+    if (id === into) throw new Refusal("merged into itself", "A page cannot be merged into itself.");
     const [text, there] = [await this.textOfPage(id), into === null ? "" : await this.textOfPage(into)];
     const lost = lostWithout(text, there, await this.textsFor(text));
-    if (lost.length) throw new Refusal(`${into === null ? "This page still has lines that hold" : "The other page does not have these lines yet"}:\n${some(lost, 10)}`);
+    if (lost.length) throw new Refusal("lines would be lost", `${into === null ? "This page still has lines that hold" : "The other page does not have these lines yet"}:\n${some(lost, 10)}`);
     // One made in this run was never in the vault.
     if (this.pages.has(id)) this.work.pages[id] = { id, status: into === null ? "archived" : "merged", slug: page.slug, title: page.title, into: into === null ? null : { id: into, slug: "" } };
     else delete this.work.pages[id];
@@ -404,9 +438,9 @@ export class VaultAgent {
 
   private async report(input: JsonObject, a: string, b: string): Promise<string> {
     const [docA, docB] = [await this.documentOf(a), await this.documentOf(b)];
-    if (a === b) throw new Refusal("a and b are the same document.");
+    if (a === b) throw new Refusal("one document twice", "a and b are the same document.");
     const [raw] = parseCompare({ pairs: [{ pair: 1, findings: [input] }] }, docA, docB);
-    if (!raw) throw new Refusal(`Nothing was saved: ${looseAnchorOf(docA.text, input.a_quote as string) ? "b_quote is not in b" : "a_quote is not in a"}, character for character.`);
+    if (!raw) throw new Refusal("quote not in its document", `Nothing was saved: ${looseAnchorOf(docA.text, input.a_quote as string) ? "b_quote is not in b" : "a_quote is not in a"}, character for character.`);
     const found = withAcceptance(raw, new Map([docA, docB].map((d) => [d.id, d])), this.today);
     this.work.found = [...this.work.found.filter((d) => d.id !== found.id), found];
     await this.keep();
@@ -415,15 +449,18 @@ export class VaultAgent {
   }
 
   private async settle(id: string): Promise<string> {
-    if (!this.open.has(id)) throw new Refusal("No document you read has an open disagreement with this id.");
+    if (!this.open.has(id)) throw new Refusal("no such disagreement", "No document you read has an open disagreement with this id.");
     if (!this.work.settled.includes(id)) this.work.settled.push(id);
     await this.keep();
     return "Settled.";
   }
 
-  private async done(id: string, docs: readonly ChangedDoc[], through: string[]): Promise<string> {
-    if (!docs.some((d) => d.id === id)) throw new Refusal("This is not one of the documents you were told changed.");
-    if (!this.seen.has(id)) throw new Refusal("You have not read it.");
+  /** `had`: the documents it had seen when it said so. `missed`: something it wrote in the same reply was refused. */
+  private async done(id: string, docs: readonly ChangedDoc[], through: string[], had: ReadonlySet<string>, missed: boolean): Promise<string> {
+    if (!docs.some((d) => d.id === id)) throw new Refusal("not a changed document", "This is not one of the documents you were told changed.");
+    if (!this.seen.has(id)) throw new Refusal("not read", "You have not read it.");
+    if (!had.has(id)) throw new Refusal("read in the same reply", "You asked to read it in this same reply, so you had not seen it yet. Do what it needs, and then call done.");
+    if (missed) throw new Refusal("a write in the same reply was refused", "Something else you asked for in this same reply was refused. Read why and put it right. Then call done again.");
     if (!through.includes(id)) through.push(id);
     await this.keep();
     return "Good.";
@@ -444,7 +481,7 @@ export class VaultAgent {
   private async textOfPage(id: string): Promise<string> {
     const written = this.work.pages[id];
     const text = written?.status === "live" ? written.text : (await this.fileOf(id))?.text;
-    if (text === undefined) throw new Refusal("This page was deleted a moment ago.");
+    if (text === undefined) throw new Refusal("page deleted meanwhile", "This page was deleted a moment ago.");
     for (const line of uncitedLines(text)) this.persons.add(line);
     return text;
   }
@@ -465,7 +502,7 @@ export class VaultAgent {
 
   private async documentOf(id: string): Promise<CheckDoc> {
     const file = await this.fileOf(id);
-    if (file?.kind !== "document") throw new Refusal(`${id} is not a document you can read.`);
+    if (file?.kind !== "document") throw new Refusal("not a document", `${id} is not a document you can read.`);
     const { title, text, updatedAt, acceptedText } = file;
     return { id, title, text, updatedAt, ...(acceptedText === undefined ? {} : { acceptedText }) };
   }
@@ -492,6 +529,9 @@ export class VaultAgent {
     });
   }
 }
+
+/** Reasons with how often each is there: "no citation (3), quote not in its document (1)". */
+const countOf = (whys: readonly string[]) => [...new Set(whys)].map((w) => `${w} (${whys.filter((x) => x === w).length})`).join(", ");
 
 const lineOf = (f: FileEntry) => `- ${f.kind} "${f.title}", id ${f.id}, at ${f.path}, changed ${f.updatedAt.slice(0, 10)}. It begins: ${JSON.stringify(cut(f.opens, 160))}`;
 

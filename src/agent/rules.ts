@@ -22,30 +22,36 @@ export const withoutNotes = (body: string) => linesOf(body).filter((l) => !WAITI
 
 const says = (text: string | null, c: Citation) => text !== null && anchorOf(text, c.quote) !== null;
 
+/** Why a line keeps a page from being saved: for the model, and in a few words with nothing of a document, for a log. */
+export interface Problem {
+  why: string;
+  text: string;
+}
+
 /** Why a page may not become `next`, a reason a line, or none. `was`: what it says now. `persons`: lines that a person wrote on this or another page, which may move here with a merge. */
-export function problemsOf(next: string, was: string, persons: ReadonlySet<string>, textsOf: TextsOf): string[] {
+export function problemsOf(next: string, was: string, persons: ReadonlySet<string>, textsOf: TextsOf): Problem[] {
   const before = lineKeys(was);
   const current = new Set(currentLines(next).map(lineKey));
-  const problems: string[] = [];
+  const problems: Problem[] = [];
   for (const line of linesOf(next)) {
     const key = lineKey(line);
     if (!key || HEADING.test(key) || before.has(key) || persons.has(key)) continue;
     const cites = citationsOf(line);
     if (cites.length === 0) {
-      problems.push(`This line has no citation: ${key}`);
+      problems.push({ why: "no citation", text: `This line has no citation: ${key}` });
       continue;
     }
     for (const c of cites) {
       const { now, before: old } = textsOf(c.docId);
       if (says(now, c)) continue;
       if (old.some((t) => says(t, c))) {
-        if (current.has(key)) problems.push(`${c.docId} does not say "${c.quote}" any more, so only a line under History may cite it: ${key}`);
-      } else if (now === null && old.length === 0) problems.push(`There is no document ${c.docId} that you can read, so copy its id again: ${key}`);
-      else problems.push(`"${c.quote}" is not in document ${c.docId}, character for character: ${key}`);
+        if (current.has(key)) problems.push({ why: "quote only in an older version", text: `${c.docId} does not say "${c.quote}" any more, so only a line under History may cite it: ${key}` });
+      } else if (now === null && old.length === 0) problems.push({ why: "no such document", text: `There is no document ${c.docId} that you can read, so copy its id again: ${key}` });
+      else problems.push({ why: "quote not in its document", text: `"${c.quote}" is not in document ${c.docId}, character for character: ${key}` });
     }
   }
   const kept = lineKeys(next);
-  for (const line of uncitedLines(was)) if (!kept.has(line)) problems.push(`A person wrote this line, so it stays: ${line}`);
+  for (const line of uncitedLines(was)) if (!kept.has(line)) problems.push({ why: "a person's line left out", text: `A person wrote this line, so it stays: ${line}` });
   return problems;
 }
 

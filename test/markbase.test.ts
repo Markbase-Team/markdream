@@ -192,7 +192,14 @@ describe("the dream of a vault in Markbase, done by its owner", () => {
   it("goes on with a run that was cut off, and adds up what it cost", async () => {
     add("a", ...Array.from({ length: 8 }, (_, i) => `b${i}`));
     const cut: Turn[] = [() => { throw new TypeError("The power went out"); }];
-    const first: Turn[] = [({ text }) => [...text.matchAll(/id (\S+), at/g)].flatMap((m) => [["read", { id: m[1]! }], ["done", { document: m[1]! }]])];
+    let ids: string[] = [];
+    const first: Turn[] = [
+      ({ text }) => {
+        ids = [...text.matchAll(/id (\S+), at/g)].map((m) => m[1]!);
+        return ids.map((id) => ["read", { id }]);
+      },
+      () => ids.map((id) => ["done", { document: id }]),
+    ];
     await assert.rejects(dream([first, cut]), /power went out/);
     assert.deepEqual((await kept()).sort(), ["agent.json", "run.json"]);
     const r = await dream();

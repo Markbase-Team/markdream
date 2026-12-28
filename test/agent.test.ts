@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
-import { VaultAgent, type AgentPage, type AgentResult } from "../src/agent/agent.ts";
+import { VaultAgent, type AgentPage, type AgentReply, type AgentResult } from "../src/agent/agent.ts";
 import { MapMemory } from "../src/dream/memory-dir.ts";
 import { ModelAnswerError } from "../src/models/anthropic.ts";
 import { costOf } from "../src/models/prices.ts";
@@ -30,17 +30,17 @@ describe("the agent", () => {
   });
   afterEach(() => t.keeper.close());
 
-  const go = async (limit = 5, onProgress?: (done: number, total: number) => void): Promise<AgentRun> => {
+  const go = async (limit = 5, onProgress?: (done: number, total: number) => void, onReply?: (reply: AgentReply) => void): Promise<AgentRun> => {
     let cost = 0;
     agent.onUsage = (usage) => void (cost += costOf(usage) ?? Infinity);
     const source = new VaultSource({ url: t.url, key: KEY }, 1);
-    const result = await new VaultAgent({ source, model: agent, files, limit, spent: () => cost, now: () => new Date("2026-12-24T09:00:00.000Z"), ...(onProgress && { onProgress }) }).run();
+    const result = await new VaultAgent({ source, model: agent, files, limit, spent: () => cost, now: () => new Date("2026-12-24T09:00:00.000Z"), ...(onProgress && { onProgress }), onReply }).run();
     return { result, cost: Number(cost.toFixed(6)) };
   };
   /** A new run. */
-  const run = (limit?: number, onProgress?: (done: number, total: number) => void) => {
+  const run = (limit?: number, onProgress?: (done: number, total: number) => void, onReply?: (reply: AgentReply) => void) => {
     files = new MapMemory();
-    return go(limit, onProgress);
+    return go(limit, onProgress, onReply);
   };
   /** A changed document. */
   const doc = (id: string, text: string, acceptedText?: string) => {
@@ -316,7 +316,7 @@ describe("the agent", () => {
   it("is told of a deleted document, and of what cites it, its own pages too", async () => {
     doc("d1", "Seats: 5.");
     t.keeper.pages.set("p1", { title: "Seats", text: 'x [D1](d1): "Seats: 5."' });
-    agent.scripts = [[() => [["read", { id: "d1" }], ["done", { document: "d1" }], ["write_page", { slug: "more", title: "More", text: '5 seats. [D1](d1): "Seats: 5."' }]]]];
+    agent.scripts = [[() => [["read", { id: "d1" }], ["write_page", { slug: "more", title: "More", text: '5 seats. [D1](d1): "Seats: 5."' }]], () => [["done", { document: "d1" }]]]];
     for (let i = 0; i < 7; i++) t.keeper.changed.push({ id: `gone${i}`, state: "deleted" });
     t.keeper.changed.push({ id: "gone7", state: "deleted" });
     agent.scripts[0]!.push(() => [0, 1, 2, 3, 4, 5, 6].map((i): Ask => ["done", { document: `gone${i}` }]));
@@ -340,19 +340,56 @@ describe("the agent", () => {
   it("reminds it once of what it did not finish, and then leaves that for the next run", async () => {
     doc("d1", "x");
     doc("d2", "y");
-    agent.scripts = [[() => [["done", { document: "d1" }], ["done", { document: "d9" }], ["read", { id: "d1" }], ["done", { document: "d1" }], ["done", { document: "d1" }]], () => []]];
+    agent.scripts = [[() => [["done", { document: "d1" }], ["done", { document: "d9" }]], () => [["read", { id: "d1" }]], () => [["done", { document: "d1" }], ["done", { document: "d1" }]], () => []]];
     const r = await run();
     assert.match(agent.told[0]![1]!, /You have not read it\.\nThis is not one of/);
-    assert.match(agent.told[0]![2]!, /You did not call done for d2/);
+    assert.match(agent.told[0]![4]!, /You did not call done for d2/);
     assert.deepEqual([r.result.done, r.result.failed], [["d1"], [{ id: "d2", error: "The dream did not finish with it." }]]);
+  });
+
+  it("is through with a document only once it saw it, and saw that what it wrote was saved", async () => {
+    doc("d1", "The trial is 14 days.");
+    t.keeper.pages.set("p1", { title: "Notes", text: "Ask Sam." });
+    const write = (text: string): Ask => ["write_page", { slug: "trial", title: "Trial", text }];
+    const done: Ask = ["done", { document: "d1" }];
+    agent.scripts = [[
+      () => [["read", { id: "d1" }], done],
+      ({ answers }) => {
+        assert.match(refusal(answers, 1), /you had not seen it yet/);
+        // Said before the page it is about, and heard after it.
+        return [done, write('It is 14 days.\n\nSam: 14. [D1](d1): "fourteen"\nToo. [D1](d1): "xiv"')];
+      },
+      ({ answers }) => {
+        assert.match(refusal(answers, 0), /in this same reply was refused/);
+        assert.match(refusal(answers, 1), /no citation/);
+        return [["fly me to Sam"], ["archive_page", { page: "p1" }], done];
+      },
+      ({ answers }) => {
+        refusal(answers, 2);
+        // Looking for what is not there keeps nothing from being saved.
+        return [["read", { id: "d9" }], write('It is 14 days. [D1](d1): "14 days"'), done];
+      },
+    ]];
+    const replies: AgentReply[] = [];
+    const r = await run(5, undefined, (reply) => void replies.push(reply));
+    assert.deepEqual([live(r).map((p) => p.slug), r.result.done], [["trial"], ["d1"]]);
+    // The log has the reasons, and not a word of a document or of the model's.
+    const late = "a write in the same reply was refused";
+    assert.deepEqual(replies.map((x) => x.calls.map((c) => [c.tool, c.refused])), [
+      [["read", null], ["done", "read in the same reply"]],
+      [["done", late], ["write_page", "no citation (1), quote not in its document (2)"]],
+      [["unknown", "no such tool"], ["archive_page", "lines would be lost"], ["done", late]],
+      [["read", "no such file"], ["write_page", null], ["done", null]],
+    ]);
+    assert.deepEqual([...new Set(replies.map((x) => x.step))], ["both"]);
   });
 
   it("stops before it could spend more than its limit, and the next run goes on from there", async () => {
     for (let i = 0; i < 17; i++) doc(`d${i}`, `x${i}`);
     agent.tokens = 100_000;
-    const r = await run(2.005);
-    // A dollar a request here, and one more could go over.
-    assert.equal(r.cost, 2);
+    const r = await run(4.005);
+    // A dollar a request here, two for each conversation, and one more could go over.
+    assert.equal(r.cost, 4);
     assert.deepEqual([r.result.endedBy, r.result.done.length, r.result.failed], ["limit", 16, []]);
     const nothing = await run(0.005);
     assert.deepEqual([nothing.result.endedBy, nothing.result.done, nothing.cost], ["limit", [], 0]);
@@ -372,7 +409,7 @@ describe("the agent", () => {
   it("ends when the model is not there", async () => {
     for (let i = 0; i < 40; i++) doc(`d${i}`, "x");
     const down: Turn = () => new ModelAnswerError("The model could not be reached.");
-    agent.scripts = [[down], [() => new ModelAnswerError("The model stopped (refusal).")], [() => [["read", { id: "d16" }], ["done", { document: "d16" }]]], [down], [down]];
+    agent.scripts = [[down], [() => new ModelAnswerError("The model stopped (refusal).")], [() => [["read", { id: "d16" }]], () => [["done", { document: "d16" }]]], [down], [down]];
     const r = await run();
     // The second conversation worked, so it went on. The last three did not.
     assert.equal(r.result.endedBy, null);
@@ -395,7 +432,7 @@ describe("the agent", () => {
   it("goes on where one that was cut off stopped", async () => {
     for (let i = 0; i < 9; i++) doc(`d${i}`, "Seats: 5.");
     agent.scripts = [
-      [() => [["write_page", { slug: "seats", title: "Seats", text: '5. [D0](d0): "Seats: 5."' }], ...Array.from({ length: 8 }, (_, i): Ask[] => [["read", { id: `d${i}` }], ["done", { document: `d${i}` }]]).flat()]],
+      [() => [["write_page", { slug: "seats", title: "Seats", text: '5. [D0](d0): "Seats: 5."' }], ...Array.from({ length: 8 }, (_, i): Ask => ["read", { id: `d${i}` }])], () => Array.from({ length: 8 }, (_, i): Ask => ["done", { document: `d${i}` }])],
       [() => new Error("The power went out.")],
     ];
     await assert.rejects(run(), /power/);
@@ -423,16 +460,17 @@ describe("the agent", () => {
       doc("d1", "Seats: 5.");
       doc("d2", "Seats: 9.");
       t.keeper.changed.push({ id: "gone", state: "deleted" });
-      checker.scripts = [[() => [["read", { id: "d1" }], ["read", { id: "d2" }], clash, ["done", { document: "d1" }], ["write_page", {}]], ({ answers }) => {
-        assert.match(refusal(answers, 4), /no such tool/);
-        return [["done", { document: "d2" }]];
+      checker.scripts = [[() => [["read", { id: "d1" }], ["read", { id: "d2" }], clash, ["write_page", {}]], ({ answers }) => {
+        assert.match(refusal(answers, 3), /no such tool/);
+        return [["done", { document: "d1" }], ["done", { document: "d2" }]];
       }]];
       agent.scripts = [[
         ({ text }) => {
           assert.match(text, /What was found to disagree:\n\nTwo numbers of seats\.\n- d1: "Seats: 5\."\n- d2: "Seats: 9\."/);
           assert.match(text, /Document gone was deleted/);
-          return [["read", { id: "d1" }], ["read", { id: "d2" }], clash, ...["d1", "d2", "gone"].map((document): Ask => ["done", { document }])];
+          return [["read", { id: "d1" }], ["read", { id: "d2" }], clash];
         },
+        () => ["d1", "d2", "gone"].map((document): Ask => ["done", { document }]),
       ]];
       both();
       const r = await run();
@@ -445,7 +483,7 @@ describe("the agent", () => {
       doc("d1", "Seats: 5.");
       doc("d2", "Seats: 9.");
       const declined = () => new ModelAnswerError("The model stopped (refusal).");
-      checker.scripts = [[() => [["read", { id: "d1" }], ["done", { document: "d1" }]], declined]];
+      checker.scripts = [[() => [["read", { id: "d1" }]], () => [["done", { document: "d1" }]], declined]];
       both();
       const r = await run();
       assert.deepEqual([r.result.done, r.result.failed], [["d1"], [{ id: "d2", error: "The model stopped (refusal)." }]]);

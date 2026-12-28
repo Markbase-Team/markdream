@@ -8,7 +8,7 @@ const READ = "Read it. Its history says what is new when that is not clear.";
 const WRITE = "Find the pages it belongs on. Search for its topics, and look at the pages that cite it already. Bring them up to date: add its durable facts, correct lines it has overtaken, and take out lines it no longer supports. Make a new page for a topic that no page covers and that has more than a fact or two. Never make a page about the document itself.";
 const COMPARE = "Search for other documents that state the same facts: a price, a limit, a date, an owner, a default, an address. Where two can't both be right, report it.";
 const SETTLE = "When the document you read lists disagreements that are open and one does not hold any more, settle it.";
-const DONE = "Call done with the document's id. Work through the documents one after another, and call done as soon as you finish with each: the run can end at any time, and what is not done is done again.";
+const DONE = "Call done with the document's id. Work through the documents one after another, and call done as soon as you finish with each: the run can end at any time, and what is not done is done again. Call it only once you have seen that what you wrote was saved: when a tool refuses, read why, put it right and try again.";
 const steps = (...all: string[]) => ["For each changed document:", ...all.map((s, i) => `${i + 1}. ${s}`)];
 
 const KEEPER =
