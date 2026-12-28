@@ -2,7 +2,7 @@ import { createAnthropic, type AnthropicLanguageModelOptions } from "@ai-sdk/ant
 import Anthropic from "@anthropic-ai/sdk";
 import type { JsonObject } from "../json.ts";
 import { AiAgentModel } from "./ai-agent.ts";
-import { DEFAULT_MODEL, type ModelUsage } from "./anthropic.ts";
+import { DEFAULT_MODEL, sayHowToSignIn, type ModelUsage } from "./anthropic.ts";
 
 export interface AnthropicAgentOptions {
   /** Defaults to the SDK's own credential lookup: ANTHROPIC_API_KEY, or an `ant auth login` profile. */
@@ -22,7 +22,7 @@ export class AnthropicAgentModel extends AiAgentModel {
       apiKey: "sent by the client",
       fetch: (_, init) => {
         const { "x-api-key": _key, ...headers } = Object.fromEntries(new Headers(init!.headers));
-        return client.post("/v1/messages", { body: JSON.parse(init!.body as string) as JsonObject, headers, stream: true, signal: init!.signal ?? undefined }).asResponse();
+        return client.post("/v1/messages", { body: JSON.parse(init!.body as string) as JsonObject, headers, stream: true, signal: init!.signal ?? undefined }).asResponse().catch(sayHowToSignIn);
       },
     });
     super({

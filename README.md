@@ -11,13 +11,23 @@ It never changes the documents in your folder. It is the engine behind [Markbase
 
 ## Quick start
 
-Markdream is not on npm yet. From a clone, with Node 22.13 or later:
+Markdream is not on npm yet. You need Node 22.13 or later, and an [API key](https://platform.claude.com/docs/en/get-api-key) for Claude:
 
 ```bash
-npm install
-ant auth login                     # or set ANTHROPIC_API_KEY
-npm run markdream -- ~/Notes       # memory goes to ~/Notes/_agents
+git clone https://github.com/Markbase-Team/markdream.git
+cd markdream
+npm ci
+export ANTHROPIC_API_KEY=...            # or sign in with `ant auth login`
+npm run markdream -- examples/billing   # five short documents that disagree in places
 ```
+
+It writes to `examples/billing/_agents`: read `_findings.md` and `_index.md` there. Then give it a folder of your own:
+
+```bash
+npm run markdream -- ~/Notes            # memory goes to ~/Notes/_agents
+```
+
+What it reads is sent to the model you choose, and a run spends at most $5 unless you say otherwise with `--limit`.
 
 No API key? Add `--claude-code`: each request then goes through the [Claude Code](https://claude.com/claude-code) on your computer, as it is signed in, and counts toward that account's usage. That is for your own use on your own computer: Anthropic asks anyone who runs Claude for other people to [use an API key](https://code.claude.com/docs/en/legal-and-compliance).
 
@@ -206,13 +216,16 @@ Markdream meets the world through three small interfaces, so it can sit inside a
 ## Develop
 
 ```bash
-npm install
+npm ci
+npm run typecheck
 npm test          # node:test, with coverage
 npm run build
 ```
 
-No build step for tests: Node runs the TypeScript directly.
+No build step for tests: Node runs the TypeScript directly. They call no model, so they need no key.
+
+To change something, see [CONTRIBUTING.md](CONTRIBUTING.md). Found a security problem? See [SECURITY.md](SECURITY.md).
 
 ## License
 
-[Apache-2.0](LICENSE)
+[Apache-2.0](LICENSE). It covers the code, not the Markbase name and logo: see Markbase's [trademark policy](https://github.com/Markbase-Team/Markbase/blob/main/TRADEMARK.md).
