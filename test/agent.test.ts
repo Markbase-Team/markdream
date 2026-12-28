@@ -418,6 +418,27 @@ describe("the agent", () => {
     assert.deepEqual([nothing.result.endedBy, nothing.result.done, nothing.cost], ["limit", [], 0]);
   });
 
+  it("does not begin a few documents that will not fit in what is left", async () => {
+    for (let i = 0; i < 17; i++) doc(`d${i}`, `x${i}`);
+    agent.tokens = 100_000;
+    agent.most = 1;
+    // The first few took two dollars. The next would be cut off after one.
+    const r = await run(3.5);
+    assert.deepEqual([r.result.endedBy, r.result.done.length, r.cost], ["limit", 8, 2]);
+  });
+
+  it("reads the text as it is now when the version says so in a word", async () => {
+    doc("d1", "x");
+    agent.scripts = [[
+      () => [["read", { id: "d1", version: "latest" }]],
+      ({ answers }) => {
+        assert.match(answers[0]!.text, /Cite it as \[D1\]/);
+        return [["done", { document: "d1" }]];
+      },
+    ]];
+    assert.deepEqual((await run()).result.done, ["d1"]);
+  });
+
   it("does not start on a model whose price is not known", async () => {
     doc("d1", "x");
     agent.most = null;
@@ -609,6 +630,18 @@ describe("the agent", () => {
       agent.toldToFind = [];
       assert.deepEqual((await run()).result.done, ["d1", "d2"]);
       assert.deepEqual(agent.toldToFind.map((c) => /id d1/.test(c[0]!)), [true, false]);
+    });
+
+    it("reads and writes for four documents at a time, and judges eight together", async () => {
+      for (let i = 1; i <= 8; i++) doc(`d${i}`, `Seats: ${i}.`);
+      const all = Array.from({ length: 8 }, (_, i) => `d${i + 1}`);
+      const note: Ask = ["note", { ...pair, a_quote: "Seats: 1.", b_quote: "Seats: 2." }];
+      const other: Ask = ["note", { ...pair, a: "d5", b: "d6", a_quote: "Seats: 5.", b_quote: "Seats: 6." }];
+      const few = (ids: string[], n: Ask): Turn[] => [() => [...ids.map((id): Ask => ["read", { id }]), n], () => dones(...ids)];
+      agent.finds = [few(all.slice(0, 4), note), few(all.slice(4), other)];
+      judge.scripts = [[({ text }) => (assert.match(text, /Note 1[^]*Note 2/), dones("d1", "d2", "d5", "d6"))]];
+      const r = await run();
+      assert.deepEqual([r.result.done, agent.toldToFind.length, judge.told.length, agent.told.length], [all, 2, 1, 2]);
     });
 
     it("spends from the same limit", async () => {

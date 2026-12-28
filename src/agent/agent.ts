@@ -82,6 +82,8 @@ export class AgentError extends Error {}
 export const WORK_FILE = "agent.json";
 /** Changed documents in one conversation. */
 const AT_ONCE = 8;
+/** Of those, the ones the model reads in one conversation when a judge comes between. What it reads fills it, and a long one costs more a token. */
+const READ_AT_ONCE = 4;
 /** Times the model may answer in one conversation. Some ask for one thing at a time. */
 const MAX_TURNS = 300;
 /** Conversations in a row that may fail before the run is ended: the model is not there. */
@@ -95,6 +97,8 @@ const MOST_FOUND = 20;
 const CLOSEST = 8;
 /** Characters before and after a passage that the judge is shown. */
 const AROUND = 700;
+/** What a model writes for the version when it means the text as it is now. */
+const NO_VERSION = /^(""|''|current|latest|now|none|null|empty)$/i;
 /** Tools that only look. */
 const LOOKS = new Set(["list", "search", "read", "history"]);
 /** Files read at the same time. */
@@ -199,6 +203,9 @@ export class VaultAgent {
   private open = new Set<string>();
   /** Lines a person wrote on the pages it read. */
   private persons = new Set<string>();
+  /** What was spent when the few documents at hand were begun, and the most that any few needed to be left. */
+  private began = 0;
+  private needed = 0;
 
   constructor(options: AgentOptions) {
     this.o = options;
@@ -223,6 +230,12 @@ export class VaultAgent {
       await this.keep();
       for (let i = 0; i < docs.length && !endedBy; i += AT_ONCE) {
         if (this.o.stopping?.()) throw new StoppedError("The agent was stopped between two documents.");
+        // What is cut off partway is paid for again by the next run, so a few that will not fit are left to it.
+        this.began = this.o.spent();
+        if (this.began + this.needed > this.o.limit) {
+          endedBy = "limit";
+          break;
+        }
         this.o.onProgress?.(through(), total);
         const end = await this.workOn(docs.slice(i, i + AT_ONCE));
         failures = end === "model" ? failures + 1 : 0;
@@ -245,7 +258,7 @@ export class VaultAgent {
     const checked = (this.work.checked ??= []);
     // Of a deleted document nothing is left to compare.
     const changed = docs.filter((d) => d.state === "changed");
-    let end = await this.converse(changed.filter((d) => !compared.includes(d.id) && !checked.includes(d.id)), { model, system: FIND_SYSTEM, tools: FIND_TOOLS, through: compared, step: "find" });
+    let end = await this.fewAtATime(changed.filter((d) => !compared.includes(d.id) && !checked.includes(d.id)), { model, system: FIND_SYSTEM, tools: FIND_TOOLS, through: compared, step: "find" });
     if (end === "limit") return end;
     const toJudge: ChangedDoc[] = [];
     this.files = new Map();
@@ -261,7 +274,14 @@ export class VaultAgent {
     // One that could not be checked is not done, so the next run gets all of it again.
     const rest = docs.filter((d) => d.state === "deleted" || checked.includes(d.id));
     if (end === "limit") return end;
-    return (await this.converse(rest, { model, system: PAGES_SYSTEM, tools: PAGES_TOOLS, through: done, step: "pages" })) ?? end;
+    return (await this.fewAtATime(rest, { model, system: PAGES_SYSTEM, tools: PAGES_TOOLS, through: done, step: "pages" })) ?? end;
+  }
+
+  /** Work through documents in conversations of a few each. */
+  private async fewAtATime(docs: readonly ChangedDoc[], part: Part): Promise<EndedBy> {
+    let end: EndedBy = null;
+    for (let i = 0; i < docs.length && end !== "limit"; i += READ_AT_ONCE) end = (await this.converse(docs.slice(i, i + READ_AT_ONCE), part)) ?? end;
+    return end;
   }
 
   /** Work through a few changed documents. Says why it ended before they were done, when the run may not go on for that. */
@@ -315,6 +335,7 @@ export class VaultAgent {
     const most = chat.atMost(next);
     if (most === null) throw new AgentError("What this model costs is not known here, so its spending cannot be limited.");
     if (this.o.spent() + most > this.o.limit) throw new LimitReached();
+    this.needed = Math.max(this.needed, this.o.spent() + most - this.began);
     return chat.send(next);
   }
 
@@ -462,6 +483,7 @@ export class VaultAgent {
   }
 
   private async read(id: string, from: number, version: string): Promise<string> {
+    if (NO_VERSION.test(version)) version = "";
     if (version && !/^\d+$/.test(version)) throw new Refusal("wrong version", "version is a number from the file's history.");
     const page = this.livePage(id);
     const file = version ? await this.o.source.read(id, version) : page ? null : await this.fileOf(id);
