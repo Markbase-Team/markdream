@@ -1,18 +1,18 @@
 import { randomUUID } from "node:crypto";
 import { isUpcoming, oneCorrectionEach, parseCompare, withAcceptance, type CheckDoc } from "../check/prompts.ts";
-import { isUnaccepted, looseAnchorOf } from "../anchor.ts";
+import { anchorOf, isUnaccepted, looseAnchorOf } from "../anchor.ts";
 import { citationsOf, linkOf, markPage } from "../dream/page.ts";
 import { slugOf } from "../dream/prompts.ts";
 import { findingOf } from "../findings.ts";
 import type { JsonObject } from "../json.ts";
-import { linesOf } from "../markdown.ts";
+import { idOf, linesOf } from "../markdown.ts";
 import { inPool, StoppedError } from "../pool.ts";
 import type { AgentChat, AgentModel, MemoryDir, ToolAnswer, ToolCall, ToolSpec } from "../ports.ts";
 import { ModelAnswerError } from "../models/anthropic.ts";
 import { schemaProblem } from "../schema.ts";
-import { SourceRefusal, type FileEntry, type AgentSource, type PageEntry, type SourceFile } from "../sources/vault.ts";
+import { SourceRefusal, type FileEntry, type AgentSource, type OpenFinding, type PageEntry, type SourceFile } from "../sources/vault.ts";
 import type { Disagreement, Finding } from "../types.ts";
-import { AGENT_SYSTEM, CHECK_SYSTEM, CHECK_TOOLS, PAGES_SYSTEM, PAGES_TOOLS, TOOLS } from "./prompt.ts";
+import { AGENT_SYSTEM, FIND_SYSTEM, FIND_TOOLS, JUDGE_SYSTEM, JUDGE_TOOLS, PAGES_SYSTEM, PAGES_TOOLS, TOOLS } from "./prompt.ts";
 import { lostWithout, problemsOf, staleLines, uncitedLines, withoutNotes, type CitedTexts } from "./rules.ts";
 
 // The dream as an agent. It is told which documents changed, looks at what it
@@ -26,8 +26,10 @@ import { lostWithout, problemsOf, staleLines, uncitedLines, withoutNotes, type C
 // limit gives what it has.
 //
 // Writing pages is most of the work and judging what documents disagree on the
-// harder part, so each may have a model of its own. Then every few documents
-// have two conversations: the checker's first, and the writer is told what it found.
+// harder part, so the judging may have a model of its own. Then every few
+// documents have three conversations: the first model reads and notes what may
+// disagree, the judge is shown only those passages and rules on them, and the
+// first model writes the pages and is told what was found.
 
 /** Why the agent ended before it was through. */
 export type EndedBy = "limit" | "model" | null;
@@ -52,7 +54,7 @@ export interface AgentResult {
 
 /** One answer of the model, for a log. */
 export interface AgentReply {
-  step: "check" | "pages" | "both";
+  step: "find" | "judge" | "pages" | "both";
   calls: { tool: string; refused: string | null }[];
 }
 
@@ -89,10 +91,22 @@ const READ_CHARS = 60_000;
 /** Pages named at the start of a conversation. The others are found by searching. */
 const PAGES_NAMED = 200;
 const MOST_FOUND = 20;
+/** Documents named beside a changed one, to compare it with. */
+const CLOSEST = 8;
+/** Characters before and after a passage that the judge is shown. */
+const AROUND = 700;
 /** Tools that only look. */
 const LOOKS = new Set(["list", "search", "read", "history"]);
 /** Files read at the same time. */
 const LANES = 8;
+
+/** Two passages that may not both be right, for the judge. */
+interface Note {
+  id: string;
+  sides: { docId: string; quote: string; also: string[] }[];
+  why: string;
+  ruled?: true;
+}
 
 /** Kept as it goes. */
 interface Work {
@@ -101,7 +115,11 @@ interface Work {
   pages: { [id: string]: AgentPage };
   found: Disagreement[];
   settled: string[];
-  /** Documents the checker is through with. Only when it has a model of its own. */
+  // Only when judging has a model of its own.
+  /** Documents that were compared with the others, and what was noted. */
+  compared?: string[];
+  notes?: Note[];
+  /** Documents whose notes were ruled on. */
   checked?: string[];
 }
 
@@ -129,6 +147,33 @@ class LimitReached extends Error {}
 
 const NOT_A_PAGE = "There is no page with this id. You cannot write a document: report what is wrong in it.";
 const slugIn = (path: string) => path.slice(path.lastIndexOf("/") + 1).replace(/\.md$/i, "");
+/** A passage with what is around it: the headings it is under, the first row of its table, and the lines beside it. Null when the text does not have it any more. */
+function around(text: string, quote: string): string | null {
+  const at = anchorOf(text, quote);
+  if (!at) return null;
+  const lines = linesOf(text);
+  const first = at.line - 1;
+  const last = first + linesOf(at.exact).length - 1;
+  let [start, end] = [first, last];
+  for (let size = 0; start > 0 && (size += lines[start - 1]!.length) <= AROUND; ) start--;
+  for (let size = 0; end < lines.length - 1 && (size += lines[end + 1]!.length) <= AROUND; ) end++;
+  const above: string[] = [];
+  let level = 7;
+  for (let i = first - 1; i >= 0 && level > 1; i--) {
+    const depth = /^(#{1,6})\s/.exec(lines[i]!)?.[1]!.length ?? 7;
+    if (depth >= level) continue;
+    level = depth;
+    if (i < start) above.unshift(lines[i]!);
+  }
+  if (isRow(lines[start])) {
+    let row = start;
+    while (isRow(lines[row - 1])) row--;
+    if (row < start) above.push(lines[row]!);
+  }
+  return [...above, ...(start > 0 ? ["…"] : []), ...lines.slice(start, end + 1), ...(end < lines.length - 1 ? ["…"] : [])].join("\n");
+}
+const isRow = (line: string | undefined) => !!line?.trimStart().startsWith("|");
+
 const cut = (text: string, most: number) => (text.length > most ? `${text.slice(0, most)}…` : text);
 const some = (lines: readonly string[], most: number) => [...lines.slice(0, most).map((l) => `- ${cut(l, 400)}`), ...(lines.length > most ? [`- and ${lines.length - most} more`] : [])].join("\n");
 
@@ -195,21 +240,37 @@ export class VaultAgent {
     const { model } = this.o;
     const { done } = this.work;
     if (!model.checker) return this.converse(docs, { model, system: AGENT_SYSTEM, tools: TOOLS, through: done, step: "both" });
+    const compared = (this.work.compared ??= []);
+    const notes = (this.work.notes ??= []);
     const checked = (this.work.checked ??= []);
     // Of a deleted document nothing is left to compare.
-    const toCheck = docs.filter((d) => d.state === "changed" && !checked.includes(d.id));
-    const end = toCheck.length ? await this.converse(toCheck, { model: model.checker, system: CHECK_SYSTEM, tools: CHECK_TOOLS, through: checked, step: "check" }) : null;
+    const changed = docs.filter((d) => d.state === "changed");
+    let end = await this.converse(changed.filter((d) => !compared.includes(d.id) && !checked.includes(d.id)), { model, system: FIND_SYSTEM, tools: FIND_TOOLS, through: compared, step: "find" });
+    if (end === "limit") return end;
+    const toJudge: ChangedDoc[] = [];
+    this.files = new Map();
+    for (const d of changed) {
+      if (!compared.includes(d.id) || checked.includes(d.id)) continue;
+      if (notes.some((n) => isOpenOn(n, d.id)) || (await this.openOn(d.id)).length) toJudge.push(d);
+      // There is nothing to judge, so the judge is not asked.
+      else checked.push(d.id);
+    }
+    end = (await this.converse(toJudge, { model: model.checker, system: JUDGE_SYSTEM, tools: JUDGE_TOOLS, through: checked, step: "judge" })) ?? end;
+    for (const n of notes) if (n.sides.some((s) => toJudge.some((d) => d.id === s.docId) && checked.includes(s.docId))) n.ruled = true;
+    await this.keep();
     // One that could not be checked is not done, so the next run gets all of it again.
     const rest = docs.filter((d) => d.state === "deleted" || checked.includes(d.id));
-    if (end === "limit" || !rest.length) return end;
+    if (end === "limit") return end;
     return (await this.converse(rest, { model, system: PAGES_SYSTEM, tools: PAGES_TOOLS, through: done, step: "pages" })) ?? end;
   }
 
   /** Work through a few changed documents. Says why it ended before they were done, when the run may not go on for that. */
   private async converse(docs: readonly ChangedDoc[], part: Part): Promise<EndedBy> {
+    if (!docs.length) return null;
     this.files = new Map();
     this.older = new Map();
-    this.seen = new Set(docs.filter((d) => d.state === "deleted").map((d) => d.id));
+    // The judge is shown what it needs of each.
+    this.seen = new Set(docs.filter((d) => d.state === "deleted" || part.step === "judge").map((d) => d.id));
     this.open = new Set();
     this.persons = new Set();
     const left = () => docs.filter((d) => !part.through.includes(d.id));
@@ -224,7 +285,11 @@ export class VaultAgent {
         if (calls.length > 0) {
           const before = part.through.length;
           next = await this.answers(calls, docs, part);
-          if (part.through.length > before && left().length > 0 && this.o.stopping?.()) throw new StoppedError("The agent was stopped between two documents.");
+          if (part.through.length > before && left().length > 0) {
+            if (this.o.stopping?.()) throw new StoppedError("The agent was stopped between two documents.");
+            // A long conversation can cost several times as much a token: the other documents get a new one.
+            if (chat.long?.()) return await this.converse(left(), part);
+          }
         } else {
           this.o.onReply?.({ step: part.step, calls: [] });
           if (reminded) break;
@@ -256,7 +321,18 @@ export class VaultAgent {
   /** What a conversation begins with: the pages there are, and the documents to work through with the pages that cite them. */
   private async opening(docs: readonly ChangedDoc[], { step }: Part): Promise<string> {
     const about = (d: ChangedDoc & { state: "changed" }) => `Document "${d.title}", id ${d.id}, at ${d.path}, changed ${d.updatedAt.slice(0, 10)}\nIt begins: ${JSON.stringify(cut(d.opens, 300))}`;
-    if (step === "check") return `Today is ${this.today}.\n\nDocuments that changed:\n\n${docs.map((d) => about(d as ChangedDoc & { state: "changed" })).join("\n\n")}`;
+    const today = `Today is ${this.today}.\n\n`;
+    if (step === "find" || step === "judge") {
+      // Of a deleted one there is nothing to compare.
+      const changed = docs as readonly (ChangedDoc & { state: "changed" })[];
+      if (step === "judge") return `${today}Documents that changed:\n\n${changed.map(about).join("\n\n")}\n\n${await this.toJudge(changed.map((d) => d.id))}`;
+      const parts: string[] = [];
+      for (const d of changed) {
+        const near = (await this.o.source.search(d.title, "document", CLOSEST + 1)).filter((f) => f.id !== d.id).slice(0, CLOSEST);
+        parts.push(`${about(d)}\nClosest to it: ${near.map((f) => `${JSON.stringify(f.title)} (${f.id})`).join(", ") || "nothing"}`);
+      }
+      return `${today}Documents that changed:\n\n${parts.join("\n\n")}`;
+    }
     const live = this.livePages();
     const outline = live.length > PAGES_NAMED ? `There are ${live.length} pages. Search for the ones you need.` : live.map((p) => `- ${p.slug} | ${p.title} | ${p.id}`).join("\n") || "(none yet)";
     const changed: string[] = [];
@@ -267,7 +343,42 @@ export class VaultAgent {
     }
     const disagree = this.o.model.checker ? this.work.found.filter((f) => f.sides.some((s) => docs.some((d) => d.id === s.docId))) : [];
     const found = disagree.length ? `\n\nWhat was found to disagree:\n\n${disagree.map((d) => foundLines(d, this.today)).join("\n\n")}` : "";
-    return `Today is ${this.today}.\n\nPages (name | title | id):\n${outline}\n\nDocuments that changed:\n\n${changed.join("\n\n")}${found}`;
+    return `${today}Pages (name | title | id):\n${outline}\n\nDocuments that changed:\n\n${changed.join("\n\n")}${found}`;
+  }
+
+  /** What there is to rule on about some documents: what was noted, what is open, and what was reported already. */
+  private async toJudge(ids: readonly string[]): Promise<string> {
+    const notes = this.work.notes!.filter((n) => ids.some((id) => isOpenOn(n, id)));
+    const open = new Map<string, { reason: string; sides: Note["sides"] }>();
+    for (const id of ids) {
+      for (const f of await this.openOn(id)) {
+        this.open.add(f.id);
+        open.set(f.id, { reason: f.reason, sides: [{ docId: id, quote: f.quote, also: [] }, { docId: f.other.id, quote: f.other.quote, also: [] }] });
+      }
+    }
+    const named = new Set([...notes, ...open.values()].flatMap((n) => n.sides.map((s) => s.docId)));
+    await inPool([...named], LANES, async (id) => void (await this.fileOf(id)));
+    const others = [...named].filter((id) => !ids.includes(id)).map((id) => {
+      const file = this.files.get(id);
+      return file ? `Other document "${file.title}", id ${id}, changed ${file.updatedAt.slice(0, 10)}\nIt begins: ${JSON.stringify(cut(file.text, 300))}` : `Other document ${id}: it is not there any more.`;
+    });
+    const shown = (sides: Note["sides"]) =>
+      sides.map(({ docId, quote, also }) => {
+        const text = around(this.files.get(docId)?.text ?? "", quote);
+        return `In ${docId}: ${JSON.stringify(quote)}${text === null ? "\nThis passage is not in it any more." : `${also.length ? `\nIt says so here too: ${also.map((q) => JSON.stringify(q)).join(", ")}` : ""}\nAround it:\n<<<\n${text}\n>>>`}`;
+      }).join("\n");
+    const reported = this.work.found.filter((d) => d.sides.every((s) => named.has(s.docId)));
+    return [
+      ...others,
+      ...notes.map((n, i) => `Note ${i + 1}: ${n.why}\n${shown(n.sides)}`),
+      ...[...open].map(([id, f]) => `Open disagreement ${id}: ${f.reason}\n${shown(f.sides)}`),
+      ...(reported.length ? [`Reported already:\n\n${reported.map((d) => foundLines(d, this.today)).join("\n\n")}`] : []),
+    ].join("\n\n");
+  }
+
+  /** The disagreements of earlier runs that a document still has. */
+  private async openOn(id: string): Promise<OpenFinding[]> {
+    return ((await this.fileOf(id))?.findings ?? []).filter((f) => !this.work.settled.includes(f.id));
   }
 
   /**
@@ -323,6 +434,8 @@ export class VaultAgent {
         return this.putAway(text("page"), text("into"));
       case "archive_page":
         return this.putAway(text("page"), null);
+      case "note":
+        return this.note(input, text("a"), text("b"));
       case "report":
         return this.report(input, text("a"), text("b"));
       default:
@@ -363,7 +476,7 @@ export class VaultAgent {
       return `"${file.title}" as it was at version ${version}. Only a line under History may cite this.${partOf(file.text, from)}`;
     }
     this.seen.add(id);
-    const open = (file.findings ?? []).filter((f) => !this.work.settled.includes(f.id));
+    const open = await this.openOn(id);
     for (const f of open) this.open.add(f.id);
     const notes = [
       `Document "${file.title}", changed ${file.updatedAt.slice(0, 10)}. Cite it as [${file.title.replace(/[[\]]/g, "")}](${linkOf(id)}).`,
@@ -446,9 +559,29 @@ export class VaultAgent {
 
   // Saying what is wrong in documents.
 
-  private async report(input: JsonObject, a: string, b: string): Promise<string> {
-    const [docA, docB] = [await this.documentOf(a), await this.documentOf(b)];
+  /** Two different documents, to say something about both. */
+  private async bothOf(a: string, b: string): Promise<[CheckDoc, CheckDoc]> {
+    const both: [CheckDoc, CheckDoc] = [await this.documentOf(a), await this.documentOf(b)];
     if (a === b) throw new Refusal("one document twice", "a and b are the same document.");
+    return both;
+  }
+
+  private async note(input: JsonObject, a: string, b: string): Promise<string> {
+    const sides = (await this.bothOf(a, b)).map((doc, i) => {
+      const side = i === 0 ? "a" : "b";
+      const at = looseAnchorOf(doc.text, input[`${side}_quote`] as string);
+      if (!at) throw new Refusal("quote not in its document", `Nothing was noted: ${side}_quote is not in ${side}, character for character.`);
+      const also = (input[`${side}_also`] as string[]).flatMap((q) => looseAnchorOf(doc.text, q)?.exact ?? []).filter((q) => q !== at.exact);
+      return { docId: doc.id, quote: at.exact, also: [...new Set(also)] };
+    });
+    const id = idOf(...sides.map((s) => JSON.stringify([s.docId, s.quote])).sort());
+    if (!this.work.notes!.some((n) => n.id === id)) this.work.notes!.push({ id, sides, why: input.why as string });
+    await this.keep();
+    return "Noted.";
+  }
+
+  private async report(input: JsonObject, a: string, b: string): Promise<string> {
+    const [docA, docB] = await this.bothOf(a, b);
     const [raw] = parseCompare({ pairs: [{ pair: 1, findings: [input] }] }, docA, docB);
     if (!raw) throw new Refusal("quote not in its document", `Nothing was saved: ${looseAnchorOf(docA.text, input.a_quote as string) ? "b_quote is not in b" : "a_quote is not in a"}, character for character.`);
     const found = withAcceptance(raw, new Map([docA, docB].map((d) => [d.id, d])), this.today);
@@ -542,6 +675,9 @@ export class VaultAgent {
 
 /** Reasons with how often each is there: "no citation (3), quote not in its document (1)". */
 const countOf = (whys: readonly string[]) => [...new Set(whys)].map((w) => `${w} (${whys.filter((x) => x === w).length})`).join(", ");
+
+/** Whether a document is in a note that nobody ruled on yet. */
+const isOpenOn = (n: Note, id: string) => !n.ruled && n.sides.some((s) => s.docId === id);
 
 const lineOf = (f: FileEntry) => `- ${f.kind} "${f.title}", id ${f.id}, at ${f.path}, changed ${f.updatedAt.slice(0, 10)}. It begins: ${JSON.stringify(cut(f.opens, 160))}`;
 

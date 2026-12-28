@@ -68,6 +68,7 @@ test("gives it the tools and no others, and passes on what it calls and what tha
   assert.deepEqual(used.map((u) => [u.task, u.inputTokens, u.outputTokens, u.cacheReadTokens, u.cacheWriteTokens]), [5, 6, 7].map((out) => ["agent", 10, out, 100, 0]));
   // What was said is known by now, and it is less than was feared.
   assert.ok(chat.atMost("again")! < first);
+  assert.equal(chat.long!(), false);
   chat.close();
   await new Promise((r) => setTimeout(r, 100));
   await assert.rejects(readdir(seen.cwd));

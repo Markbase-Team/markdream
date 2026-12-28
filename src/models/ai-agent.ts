@@ -2,7 +2,7 @@ import { jsonSchema, streamText, tool, type JSONValue, type LanguageModel, type 
 import type { AgentChat, AgentModel, ToolAnswer, ToolCall, ToolSpec } from "../ports.ts";
 import type { Json } from "../types.ts";
 import { ModelAnswerError, type ModelUsage } from "./anthropic.ts";
-import { costOf, maxOutputOf, tokensAtMost, type Price } from "./prices.ts";
+import { costOf, isLong, maxOutputOf, tokensAtMost, type Price } from "./prices.ts";
 
 type ProviderOptions = NonNullable<SystemModelMessage["providerOptions"]>;
 
@@ -83,6 +83,7 @@ export class AiAgentModel implements AgentModel {
         asked = new Map(calls.map((c) => [c.toolCallId, c.toolName]));
         return calls.map((c): ToolCall => ({ id: c.toolCallId, name: c.toolName, input: c.input as JSONValue as Json }));
       },
+      long: () => isLong(model.modelId, said),
       close: () => {},
     };
   }

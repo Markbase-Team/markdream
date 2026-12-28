@@ -5,6 +5,7 @@ import type { AddressInfo } from "node:net";
 import { after, before, beforeEach, describe, it } from "node:test";
 import { TOOLS } from "../src/agent/prompt.ts";
 import { AnthropicAgentModel, AnthropicModel, costOf, ModelAnswerError, type ModelUsage } from "../src/index.ts";
+import { isLong } from "../src/models/prices.ts";
 import type { JsonObject } from "../src/json.ts";
 import { compatibleAgent } from "../src/models/compatible-agent.ts";
 import type { ToolAnswer } from "../src/ports.ts";
@@ -47,6 +48,13 @@ const stream = (response: ServerResponse, events: readonly Json[], named: boolea
   for (const e of events) response.write(`${named ? `event: ${(e as JsonObject).type as string}\n` : ""}data: ${JSON.stringify(e)}\n\n`);
   response.end(named ? "" : "data: [DONE]\n\n");
 };
+
+describe("the length of a conversation", () => {
+  it("matters only for a model that asks more for a long one, and is told while there is room left", () => {
+    assert.deepEqual([isLong("claude-haiku-5-5", 50_000), isLong("claude-haiku-5-5-20261101", 50_001), isLong("claude-sonnet-5-6", 500_000)], [false, true, false]);
+    assert.equal(new AnthropicAgentModel({ client: new Anthropic({ apiKey: "k" }) }).open("s", []).long!(), false);
+  });
+});
 
 describe("the agent on Claude", () => {
   const claude = (stop: string, blocks: readonly [start: JsonObject, delta: JsonObject][] = [], usage: JsonObject = {}): Answer => (response) =>

@@ -467,46 +467,107 @@ describe("the agent", () => {
     assert.equal(agent.told.length, 1);
   });
 
-  describe("with a model of its own for what documents disagree on", () => {
-    let checker: ScriptedAgent;
+  describe("with a model of its own to judge what documents disagree on", () => {
+    let judge: ScriptedAgent;
     beforeEach(() => {
-      checker = new ScriptedAgent();
-      checker.checks = true;
-      agent.checker = checker;
+      judge = new ScriptedAgent();
+      judge.checks = true;
+      judge.onUsage = (u) => agent.onUsage(u);
+      agent.checker = judge;
     });
-    const both = () => {
-      checker.onUsage = (u) => agent.onUsage(u);
-    };
-    const clash: Ask = ["report", { a: "d1", b: "d2", verdict: "conflicts", a_quote: "Seats: 5.", b_quote: "Seats: 9.", reason: "Two numbers of seats." }];
-
-    it("checks first, and tells the one that writes what it found", async () => {
+    const seats = () => {
       doc("d1", "Seats: 5.");
       doc("d2", "Seats: 9.");
+    };
+    const reads: Ask[] = [["read", { id: "d1" }], ["read", { id: "d2" }]];
+    const dones = (...ids: string[]) => ids.map((document): Ask => ["done", { document }]);
+    const pair = { a: "d1", b: "d2", a_quote: "Seats: 5.", b_quote: "Seats: 9." };
+    const note: Ask = ["note", { ...pair, why: "Two numbers of seats." }];
+    const noted: Turn[] = [() => [...reads, note], () => dones("d1", "d2")];
+    const clash: Ask = ["report", { ...pair, verdict: "conflicts", reason: "Nobody chose." }];
+
+    it("has the first model read and note, the judge rule on the passages, and the first write what was found", async () => {
+      seats();
       t.keeper.changed.push({ id: "gone", state: "deleted" });
-      checker.scripts = [[() => [["read", { id: "d1" }], ["read", { id: "d2" }], clash, ["write_page", {}]], ({ answers }) => {
-        assert.match(refusal(answers, 3), /no such tool/);
-        return [["done", { document: "d1" }], ["done", { document: "d2" }]];
+      agent.finds = [[() => [...reads, note, note, clash], ({ answers }) => {
+        assert.deepEqual([answers[2]!.text, answers[3]!.text], ["Noted.", "Noted."]);
+        assert.match(refusal(answers, 4), /no such tool/);
+        return dones("d1", "d2");
       }]];
-      agent.scripts = [[
-        ({ text }) => {
-          assert.match(text, /What was found to disagree:\n\nTwo numbers of seats\. Nothing says which stands\.\n- d1: "Seats: 5\."\n- d2: "Seats: 9\."/);
-          assert.match(text, /Document gone was deleted/);
-          return [["read", { id: "d1" }], ["read", { id: "d2" }], clash];
-        },
-        () => ["d1", "d2", "gone"].map((document): Ask => ["done", { document }]),
-      ]];
-      both();
-      const r = await run();
-      assert.doesNotMatch(checker.told[0]![0]!, /gone|Pages/);
-      assert.match(agent.told[0]![0]!, /No page cites it/);
+      judge.scripts = [[() => [clash, ["note", {}], ...dones("d1")], ({ answers }) => {
+        assert.match(refusal(answers, 1), /no such tool/);
+        return dones("d1", "d2");
+      }]];
+      agent.scripts = [[() => [...reads, clash], () => dones("d1", "d2", "gone")]];
+      const steps: string[] = [];
+      const r = await run(5, undefined, (reply) => void steps.push(reply.step));
+      assert.deepEqual(steps, ["find", "find", "judge", "judge", "pages", "pages"]);
+      assert.doesNotMatch(agent.toldToFind[0]![0]!, /gone|Pages/);
+      assert.match(agent.toldToFind[0]![0]!, /Closest to it: nothing/);
+      const [asked] = judge.told[0]!;
+      assert.match(asked!, /Note 1: Two numbers of seats\.\nIn d1: "Seats: 5\."\nAround it:\n<<<\nSeats: 5\.\n>>>\nIn d2: "Seats: 9\."/);
+      assert.doesNotMatch(asked!, /Note 2|Other document|Open disagreement|Reported already/);
+      assert.match(agent.told[0]![0]!, /What was found to disagree:\n\nNobody chose\. Nothing says which stands\.\n- d1: "Seats: 5\."\n- d2: "Seats: 9\."/);
+      assert.match(agent.told[0]![0]!, /Document gone was deleted[^]*No page cites it|No page cites it[^]*Document gone was deleted/);
       assert.deepEqual([[...r.result.done].sort(), r.result.failed, r.result.findings.length, r.result.endedBy], [["d1", "d2", "gone"], [], 1, null]);
     });
 
-    const told = async (from: string) => {
+    it("names the documents closest to a changed one, and does not ask the judge when nothing was noted", async () => {
       doc("d1", "Seats: 5.");
-      doc("d2", "Seats: 9.");
-      checker.scripts = [[() => [["read", { id: "d1" }], ["read", { id: "d2" }], ["report", { a: "d1", b: "d2", verdict: "a_outdated", a_quote: "Seats: 5.", b_quote: "Seats: 9.", reason: "Raised.", from }]], () => ["d1", "d2"].map((document): Ask => ["done", { document }])]];
-      both();
+      t.keeper.documents.set("d9", { title: "D9", text: "After D1 came more." });
+      const r = await run();
+      assert.match(agent.toldToFind[0]![0]!, /Closest to it: "D9" \(d9\)/);
+      assert.deepEqual([r.result.done, judge.told], [["d1"], []]);
+    });
+
+    it("shows the judge what a passage stands in, where else it is said, and what became of the other document", async () => {
+      const long = "Filler words. ".repeat(60).trim();
+      doc("d1", `# Plans\n\n## Old\n\nx\n\n## Team\n\n### Seats\n\n| Plan | Seats |\n|---|---|\n| Free | ${long} |\n| Pro | 5 |\n\n${long}\n\nFive seats, that is.`);
+      t.keeper.documents.set("d2", { title: "D2", text: `${long}\n\nSeats: 9.\n\n${long}` });
+      agent.finds = [[
+        () => [...reads, ["note", { ...pair, a_quote: "| Pro | 5 |", a_also: ["Five seats, that is.", "| Pro | 5 |", "Not there."], why: "Seats." }]],
+        () => [["note", { ...pair, a_quote: "Seats: 7." }], ["note", { ...pair, a_quote: "x", b_quote: "Seats: 7." }], ["note", { ...pair, b: "d1" }]],
+        ({ answers }) => {
+          assert.match(refusal(answers, 0), /a_quote is not in a/);
+          assert.match(refusal(answers, 1), /b_quote is not in b/);
+          assert.match(refusal(answers, 2), /the same document/);
+          return dones("d1");
+        },
+      ]];
+      judge.scripts = [[() => dones("d1")]];
+      await run();
+      const [asked] = judge.told[0]!;
+      assert.match(asked!, /In d1: "\| Pro \| 5 \|"\nIt says so here too: "Five seats, that is\."\nAround it:\n<<<\n# Plans\n## Team\n### Seats\n\| Plan \| Seats \|\n…\n\| Pro \| 5 \|\n\n…\n>>>/);
+      assert.match(asked!, /In d2: "Seats: 9\."\nAround it:\n<<<\n…\n\nSeats: 9\.\n\n…\n>>>/);
+      assert.match(asked!, /Other document "D2", id d2, changed /);
+    });
+
+    it("has the judge settle what is open, and not report again what it reported", async () => {
+      doc("d1", "Seats: 5.");
+      const other = (id: string, quote: string) => ({ id, quote });
+      Object.assign(t.keeper.documents.get("d1")!, { findings: [{ id: "f1", reason: "Seats.", quote: "Seats: 7.", other: other("away", "Seats: 9.") }] });
+      judge.scripts = [[({ text }) => {
+        assert.match(text, /Other document away: it is not there any more\.\n\nOpen disagreement f1: Seats\.\nIn d1: "Seats: 7\."\nThis passage is not in it any more\.\nIn away: /);
+        return [["settle", { finding: "f1", reason: "Gone." }], ...dones("d1")];
+      }]];
+      assert.deepEqual((await run()).result.settled, ["f1"]);
+      // Cut off after a report: whoever goes on is told of it.
+      t.keeper.changed = [];
+      seats();
+      agent.finds = [[...noted]];
+      judge.scripts = [[() => [clash], () => new Error("cut off")]];
+      await assert.rejects(run(), /cut off/);
+      judge.told = [];
+      agent.toldToFind = [];
+      const r = await go();
+      assert.match(judge.told[0]![0]!, /Reported already:\n\nNobody chose\./);
+      assert.deepEqual([agent.toldToFind, r.result.findings.length], [[], 1]);
+    });
+
+    const told = async (from: string) => {
+      seats();
+      agent.finds = [[...noted]];
+      judge.scripts = [[() => [["report", { ...pair, verdict: "a_outdated", reason: "Raised.", from }], ...dones("d1", "d2")]]];
       await run();
       return agent.told[0]![0]!;
     };
@@ -519,32 +580,47 @@ describe("the agent", () => {
       assert.match(await told("2999-01-01"), /Raised\. A change that is still to come\.\n- d1, holds until 2999-01-01: "Seats: 5\."\n- d2, holds from 2999-01-01: "Seats: 9\."/);
     });
 
-    it("writes nothing from a document that could not be checked, and does not check one twice", async () => {
-      doc("d1", "Seats: 5.");
-      doc("d2", "Seats: 9.");
+    it("writes nothing from a document that could not be compared or judged, and does neither twice", async () => {
+      seats();
       const declined = () => new ModelAnswerError("The model stopped (refusal).");
-      checker.scripts = [[() => [["read", { id: "d1" }]], () => [["done", { document: "d1" }]], declined]];
-      both();
+      agent.finds = [[() => [["read", { id: "d1" }]], () => dones("d1"), declined]];
       const r = await run();
       assert.deepEqual([r.result.done, r.result.failed], [["d1"], [{ id: "d2", error: "The model stopped (refusal)." }]]);
       assert.doesNotMatch(agent.told[0]![0]!, /id d2/);
-      // None could be: there is nothing to write from.
-      checker.scripts = [[declined]];
+      // None could be judged: there is nothing to write from.
+      agent.finds = [[...noted]];
+      judge.scripts = [[declined]];
       agent.told = [];
       assert.deepEqual([(await run()).result.failed.length, agent.told.length], [2, 0]);
-      // Cut off after the check: the next worker goes on with the pages.
+      // Cut off after the judge: the next worker goes on with the pages.
+      agent.finds = [[...noted]];
       agent.scripts = [[() => new Error("cut off")]];
       await assert.rejects(run(), /cut off/);
-      checker.told = [];
-      assert.deepEqual([(await go()).result.done.length, checker.told.length], [2, 0]);
+      [judge.told, agent.toldToFind] = [[], []];
+      assert.deepEqual([(await go()).result.done.length, judge.told.length, agent.toldToFind.length], [2, 0, 0]);
+    });
+
+    it("gives the documents that are left a new conversation when one is long", async () => {
+      seats();
+      agent.isLong = true;
+      const r = await run();
+      assert.deepEqual([r.result.done, agent.toldToFind.length, agent.told.length], [["d1", "d2"], 1, 1]);
+      agent.finds = [[() => [["read", { id: "d1" }]], () => dones("d1")]];
+      agent.toldToFind = [];
+      assert.deepEqual((await run()).result.done, ["d1", "d2"]);
+      assert.deepEqual(agent.toldToFind.map((c) => /id d1/.test(c[0]!)), [true, false]);
     });
 
     it("spends from the same limit", async () => {
-      doc("d1", "Seats: 5.");
-      checker.tokens = 100_000;
-      both();
+      seats();
+      agent.tokens = 100_000;
       const r = await run(0.5);
       assert.deepEqual([r.result.endedBy, r.result.done, agent.told.flat()], ["limit", [], []]);
+      agent.tokens = 1000;
+      judge.tokens = 100_000;
+      agent.finds = [[...noted]];
+      const later = await run(0.5);
+      assert.deepEqual([later.result.endedBy, later.result.done, agent.told.flat()], ["limit", [], []]);
     });
   });
 });

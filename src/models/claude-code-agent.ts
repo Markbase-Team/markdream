@@ -10,7 +10,7 @@ import { isJsonObject, type JsonObject } from "../json.ts";
 import type { AgentChat, AgentModel, ToolAnswer, ToolCall, ToolSpec } from "../ports.ts";
 import type { Json } from "../types.ts";
 import { DEFAULT_MODEL, ModelAnswerError, type ModelUsage } from "./anthropic.ts";
-import { costOf, tokensAtMost } from "./prices.ts";
+import { costOf, isLong, tokensAtMost } from "./prices.ts";
 
 export interface ClaudeCodeAgentOptions {
   /** The Claude Code program. Defaults to `claude` on the PATH. */
@@ -86,6 +86,10 @@ class Conversation implements AgentChat {
 
   atMost(next: string | readonly ToolAnswer[]): number | null {
     return costOf({ model: this.model, inputTokens: 0, outputTokens: MAX_OUTPUT, cacheReadTokens: 0, cacheWriteTokens: this.said + tokensAtMost(JSON.stringify(next)) });
+  }
+
+  long(): boolean {
+    return isLong(this.model, this.said);
   }
 
   async send(next: string | readonly ToolAnswer[]): Promise<ToolCall[]> {
