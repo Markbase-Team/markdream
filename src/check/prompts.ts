@@ -147,7 +147,7 @@ function correctionOf(correction: string, quote: string, doc: CheckDoc, other: C
 }
 
 /** Do two passages of a document share their words? */
-const overlap = (a: TextAnchor, b: TextAnchor) => a.exact.includes(b.exact) || b.exact.includes(a.exact);
+export const overlap = (a: TextAnchor, b: TextAnchor) => a.exact.includes(b.exact) || b.exact.includes(a.exact);
 
 /** The other passages of a document that say what `quoted` says: those that are in it, each once. */
 function alsoOf(raw: Json | undefined, quoted: TextAnchor, doc: CheckDoc): { also?: TextAnchor[] } {

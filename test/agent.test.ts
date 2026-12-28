@@ -545,7 +545,7 @@ describe("the agent", () => {
           return [start("- Seats"), start("Seats: [[long]]"), start("- Seats: [[twin]]"), start("- Seats: [D9](d9)"), start(`- ${"Seats ".repeat(30)}: [[long]]`), start(Array(26).fill("- Seats: [[long]]").join("\n")), start("- Seats: [[long]], [D1](d1)")];
         },
         ({ answers }) => {
-          for (const [i, why] of [/is a bullet/, /is a bullet/, /no page or document twin/, /no page or document d9/, /few words/, /At most 25/].entries()) assert.match(refusal(answers, i), why);
+          for (const [i, why] of [/is a bullet/, /is a bullet/, /no page or document twin/, /no page or document d9/, /few words/, /At most 15/].entries()) assert.match(refusal(answers, i), why);
           assert.equal(answers[6]!.text, "Saved. These pages are not named, and are added at the end: links.");
           return [];
         },
@@ -616,6 +616,21 @@ describe("the agent", () => {
       },
     ]];
     assert.deepEqual((await run()).result.pages, []);
+  });
+
+  it("asks whether all of a document is out of date once several things in it are, and keeps one report of a line", async () => {
+    doc("d1", "1. Seats: 5.\nTrial: 30 days.\nHost: X.");
+    doc("d2", "Seats: 9.\nTrial: 14 days.\nHost: Y.");
+    const old = (a_quote: string, b_quote: string, about: string): Ask => ["report", { a: "d1", b: "d2", verdict: "a_outdated", a_quote, b_quote, about, reason: `${about} changed.` }];
+    agent.scripts = [[
+      () => [["read", { id: "d1" }], ["read", { id: "d2" }], old("Seats: 5.", "Seats: 9.", "Seats"), old("1. Seats: 5.", "Seats: 9.", "Seats"), old("Trial: 30 days.", "Trial: 14 days.", "Trial"), old("Host: X.", "Host: Y.", "Host")],
+      ({ answers }) => {
+        assert.deepEqual(answers.slice(2, 5).map((a) => a.text), ["Saved.", "Saved.", "Saved."]);
+        assert.match(answers[5]!.text, /^Saved\. d1 has 3 things out of date by now\..* call replaced/);
+        return [];
+      },
+    ]];
+    assert.deepEqual((await run()).result.findings.map((f) => f.targets[0]!.anchor!.exact), ["1. Seats: 5.", "Trial: 30 days.", "Host: X."]);
   });
 
   it("says once that a whole document is out of date, and nothing of its passages", async () => {

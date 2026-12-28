@@ -18,7 +18,7 @@ export type TextsOf = (docId: string) => CitedTexts;
 export const PAGE_LINES = 40;
 const PAGE_CHARS = 4000;
 /** The most lines of the page a reader starts at, and characters of one, without its links. */
-export const START_LINES = 25;
+export const START_LINES = 15;
 const START_CHARS = 120;
 
 const HEADING = /^#{1,6}\s/;

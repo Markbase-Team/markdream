@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { isUpcoming, notAccepted, oneCorrectionEach, parseCompare, withAcceptance, type CheckDoc } from "../check/prompts.ts";
+import { isUpcoming, notAccepted, oneCorrectionEach, overlap, parseCompare, withAcceptance, type CheckDoc } from "../check/prompts.ts";
 import { anchorOf, isUnaccepted, looseAnchorOf } from "../anchor.ts";
 import { citationsOf, linkOf, markPage } from "../dream/page.ts";
 import { slugOf } from "../dream/prompts.ts";
@@ -115,8 +115,14 @@ const NO_VERSION = /^(""|''|current|latest|now|none|null|empty)$/i;
 const LOOKS = new Set(["list", "search", "read", "history"]);
 /** How much of a page is from one document when it is said to be nearly all. */
 const MOSTLY = 0.8;
+/** Things out of date in one document before it is asked whether all of it is. */
+const MOSTLY_OLD = 3;
 /** Files read at the same time. */
 const LANES = 8;
+
+/** Do two reports speak of one line of each document? A model may quote a little more of it the second time. */
+const isSamePlace = (a: Disagreement, b: Disagreement) =>
+  a.kind === b.kind && a.sides.every((s) => b.sides.some((t) => t.docId === s.docId && t.role === s.role && t.anchor.line === s.anchor.line && overlap(s.anchor, t.anchor)));
 
 /** Two passages that may not both be right, for the judge. */
 interface Note {
@@ -779,10 +785,18 @@ export class VaultAgent {
     // One thing that is wrong in many documents is one thing to a person, so it is said in the same words of each.
     if (about) raw.how = this.work.about[about] ??= raw.how;
     const found = withAcceptance(raw, new Map([docA, docB].map((d) => [d.id, d])));
-    this.work.found = [...this.work.found.filter((d) => d.id !== found.id), found];
+    this.work.found = [...this.work.found.filter((d) => d.id !== found.id && !isSamePlace(d, found)), found];
     await this.keep();
     const unsafe = raw.sides.filter((s, i) => s.role !== "cause" && s.correction === undefined && (input[i === 0 ? "a_correction" : "b_correction"] as string).trim());
-    return `Saved.${unsafe.map((s) => ` The correction of ${JSON.stringify(s.title)} was left out: its quote must be there once, word for word, and it may bring in no number that the other document does not have. A person will word it.`).join("")}`;
+    return `Saved.${unsafe.map((s) => ` The correction of ${JSON.stringify(s.title)} was left out: its quote must be there once, word for word, and it may bring in no number that the other document does not have. A person will word it.`).join("")}${this.mostlyOld(found)}`;
+  }
+
+  /** Asked once a document has several things out of date: is it all of it? A person reads one mark sooner than a list. */
+  private mostlyOld(found: Disagreement): string {
+    const old = found.sides.find((s) => s.role === "outdated");
+    if (!old) return "";
+    const said = new Set(this.work.found.flatMap((d) => (d.sides.some((s) => s.role === "outdated" && s.docId === old.docId) ? [d.how] : [])));
+    return said.size < MOSTLY_OLD ? "" : ` ${old.docId} has ${said.size} things out of date by now. If whoever follows it is misled by most of it, call replaced, which takes the place of all of these.`;
   }
 
   private async isReplaced(id: string): Promise<boolean> {

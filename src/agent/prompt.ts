@@ -86,7 +86,7 @@ export const TIDY_SYSTEM = [
   "",
   "1. Put away a page that says what one document says already: its reader opens that document. Merge pages about one topic. Split one that covers two topics, when each of them is spread over several documents.",
   "2. Shorten what is too long. Take out what does not matter, and what is said twice.",
-  "3. Call start_page last. It is the first thing a person or an agent reads: where to look for each topic of the vault, the most needed first. Name every page there is, and the documents that say all about a topic by themselves.",
+  "3. Call start_page last. It is the first thing a person or an agent reads: where to look for each topic of the vault, the most needed first. Name every page there is, and the documents that say all about a topic by themselves, those of one topic in one line. It is no list of all documents: leave out what nobody would look for.",
   "",
   MATTERS,
   "",
@@ -154,7 +154,7 @@ export const TOOLS: readonly ToolSpec[] = [
   tool("archive_page", "Put a page away because nothing on it holds any more.", { page: text("The page's id.") }),
   tool(
     "report",
-    "Say that two documents can't both be right about something. Only for the same fact in the same scope (region, plan, environment, audience, product) with different values. Different scopes or times, proposals, examples and history are not a disagreement. When unsure, report nothing.",
+    "Say that two documents can't both be right about something. Only for the same fact in the same scope (region, plan, environment, audience, product) with different values. Different scopes or times, proposals, examples and history are not a disagreement. Neither is what records a moment, such as a post that was published, a kit for a week that is over, a report or the minutes of a meeting: it was right then, and nobody follows it now. When unsure, report nothing.",
     {
       a: text("The id of one document."),
       b: text("The id of the other."),
@@ -170,7 +170,7 @@ export const TOOLS: readonly ToolSpec[] = [
       from: text("The day the newer value takes effect, as YYYY-MM-DD, when its document gives one. Otherwise empty."),
     },
   ),
-  tool("replaced", "Say that a whole document is out of date, because another one replaced it: a newer plan, decision or version covers the same ground, and whoever follows the old one is misled by most of it. Not for one with a few old values: report those. Its reader is told, and sent to the other one.", {
+  tool("replaced", "Say that a whole document is out of date, because another one replaced it: a newer plan, decision or version covers the same ground, and whoever follows the old one is misled by most of it. A plan that was carried out, where newer documents say how things are now, is one: name the one that covers most of it. Not for one with a few old values that people still follow: report those. Its reader is told, and sent to the other one.", {
     document: text("The id of the document that is out of date."),
     by: text("The id of the one that holds now."),
     by_quote: text("The exact sentence or line of it that shows this best, copied character for character."),
