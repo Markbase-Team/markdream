@@ -218,6 +218,7 @@ export class VaultAgent {
           next = await this.answers(calls, docs, part);
           if (part.through.length > before && left().length > 0 && this.o.stopping?.()) throw new StoppedError("The agent was stopped between two documents.");
         } else {
+          this.o.onReply?.({ step: part.step, calls: [] });
           if (reminded) break;
           reminded = true;
           next = `You did not call done for ${left().map((d) => d.id).join(", ")}. Finish with them, and call done for each.`;

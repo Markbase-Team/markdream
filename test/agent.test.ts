@@ -362,6 +362,10 @@ describe("the agent", () => {
       ({ answers }) => {
         assert.match(refusal(answers, 0), /in this same reply was refused/);
         assert.match(refusal(answers, 1), /no citation/);
+        return [];
+      },
+      ({ text }) => {
+        assert.match(text, /You did not call done for d1/);
         return [["fly me to Sam"], ["archive_page", { page: "p1" }], done];
       },
       ({ answers }) => {
@@ -378,6 +382,7 @@ describe("the agent", () => {
     assert.deepEqual(replies.map((x) => x.calls.map((c) => [c.tool, c.refused])), [
       [["read", null], ["done", "read in the same reply"]],
       [["done", late], ["write_page", "no citation (1), quote not in its document (2)"]],
+      [],
       [["unknown", "no such tool"], ["archive_page", "lines would be lost"], ["done", late]],
       [["read", "no such file"], ["write_page", null], ["done", null]],
     ]);
