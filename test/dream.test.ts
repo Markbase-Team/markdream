@@ -678,7 +678,7 @@ describe("marks", () => {
     const newer = `- Out of date: the line below. It 'changed'. [The policy.md](policy.md): "Refunds within 14 days."`;
     const page = `${LINE.slice(2)}\n\n## Facts\n${LINE}\n- Other. [X](x.md): "x"\n- Now 14. [Policy](policy.md): "within 14 days"`;
     const marked = mark(page, [outdated]);
-    assert.deepEqual(marked, { body: `${newer.slice(2)}\n${LINE.slice(2)}\n\n## Facts\n${newer}\n${LINE}\n- Other. [X](x.md): "x"\n- Now 14. [Policy](policy.md): "within 14 days"`, marks: marked.marks });
+    assert.deepEqual(marked, { body: `${newer.slice(2).replace("the line below", "the next sentence")}\n${LINE.slice(2)}\n\n## Facts\n${newer}\n${LINE}\n- Other. [X](x.md): "x"\n- Now 14. [Policy](policy.md): "within 14 days"`, marks: marked.marks });
     assert.deepEqual(mark(marked.body, [outdated], marked.marks), marked);
     assert.deepEqual(mark(marked.body, [], marked.marks), { body: page, marks: [] });
   });
@@ -695,10 +695,10 @@ describe("marks", () => {
 
   it("says a change is coming, and that people settle a conflict", () => {
     const sentence = LINE.slice(2);
-    assert.match(mark(sentence, [{ ...outdated, from: "2027-01-01" }]).body, /^Changes on 2027-01-01: the line below. /);
-    assert.match(mark(sentence, [{ ...outdated, from: "2026-12-24" }]).body, /^Out of date: the line below. /);
+    assert.match(mark(sentence, [{ ...outdated, from: "2027-01-01" }]).body, /^Changes on 2027-01-01: It /);
+    assert.match(mark(sentence, [{ ...outdated, from: "2026-12-24" }]).body, /^Out of date: the next sentence. It /);
     const conflict = disagreement(["policy.md", 'say "14 days or fewer" here'], ["macros.md", "within 30 days"], "side");
-    assert.equal(mark(sentence, [conflict]).body, `Disputed, ask a person: the line below. It 'changed'. [The policy.md](policy.md): "14 days or fewer"\n${sentence}`);
+    assert.equal(mark(sentence, [conflict]).body, `Disputed, ask a person: It 'changed'. [The policy.md](policy.md): "14 days or fewer"\n${sentence}`);
   });
 
   it("does not call a passage disputed when it is out of date, until then it may", () => {
@@ -725,7 +725,8 @@ describe("marks", () => {
     const waits = (body: string, waiting: number[], found: Disagreement[] = []) =>
       markPage(body, found, new Set(), "2026-12-24", (c) => waiting.some((n) => c.quote === `fact ${n}`) || c.docId === "macros.md").body;
     assert.equal(waits([1, 2, 3, 4].map((n) => line(n)).join("\n"), [1, 2, 4]), ["- Not accepted yet: the 2 lines below.", line(1), line(2), line(3), "- Not accepted yet: the line below.", line(4)].join("\n"));
-    assert.equal(waits(`${line(1, "")}\n\n## Facts\n${line(2)}\n## History\n${line(2)}`, [1, 2]), `Not accepted yet: the line below.\n${line(1, "")}\n\n## Facts\n- Not accepted yet: the line below.\n${line(2)}\n## History\n${line(2)}`);
+    assert.equal(waits([line(1, ""), line(2, "")].join("\n"), [1, 2]), ["Not accepted yet: the next 2 sentences.", line(1, ""), line(2, "")].join("\n"));
+    assert.equal(waits(`${line(1, "")}\n\n## Facts\n${line(2)}\n## History\n${line(2)}`, [1, 2]), `Not accepted yet: the next sentence.\n${line(1, "")}\n\n## Facts\n- Not accepted yet: the line below.\n${line(2)}\n## History\n${line(2)}`);
     assert.deepEqual(waits(`${line(1)}\n${LINE}`, [1], [outdated]).split("\n").map((l) => l.slice(0, 18)), ["- Not accepted yet", "- Fact 1. [Doc](d.", "- Out of date: the", "- Not accepted yet", LINE.slice(0, 18)]);
   });
 

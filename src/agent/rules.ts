@@ -15,7 +15,7 @@ export interface CitedTexts {
 export type TextsOf = (docId: string) => CitedTexts;
 
 const HEADING = /^#{1,6}\s/;
-const WAITING = /^\s*(?:[-*]\s)?\s*Not accepted yet: the (?:line|\d+ lines) below\.\s*$/;
+const WAITING = /^\s*(?:[-*]\s)?\s*Not accepted yet: the (?:(?:line|\d+ lines) below|next (?:sentence|\d+ sentences))\.\s*$/;
 
 /** A page's text without the notes code adds to it, which are made anew on every change. */
 export const withoutNotes = (body: string) => linesOf(body).filter((l) => !WAITING.test(l)).join("\n");

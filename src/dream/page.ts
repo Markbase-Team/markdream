@@ -337,6 +337,9 @@ export function takeSections(body: string, headings: readonly string[]): { body:
 
 const flat = (text: string) => text.replace(/\s+/g, " ").trim();
 
+/** A line that is read with the ones around it as one text: no bullet, row or quote. */
+const inParagraph = (line: string) => !/^\s*(?:[-*+>|]|\d+[.)])/.test(line);
+
 const bulletOf = (line: string) => /^\s*[-*]\s/.exec(line)?.[0] ?? "";
 
 /** Whether a line rests on a passage a side of a disagreement stands for. */
@@ -350,11 +353,13 @@ function restsOn(line: string, side: DisagreementSide): boolean {
  * the other document. Markbase finds these lines by how they start, to take
  * them off when a document is made private: change both together.
  */
-function markOf(d: Disagreement, other: DisagreementSide, today: string): string {
+function markOf(d: Disagreement, other: DisagreementSide, today: string, above: string): string {
   const label = d.kind === "conflict" ? "Disputed, ask a person" : d.from && d.from > today ? `Changes on ${d.from}` : "Out of date";
   // A citation holds no double quote, so of a passage with some it takes the longest piece between them.
   const quote = flat(other.anchor.exact).split('"').reduce((a, b) => (b.length > a.length ? b : a)).trim();
-  return `${label}: the line below. ${flat(d.how).replaceAll('"', "'")} [${flat(other.title).replace(/[[\]]/g, "")}](${linkOf(other.docId)}): "${quote}"`;
+  // In a paragraph the lines are read as one text, so the mark is a sentence of it. The reason names both documents: only what is out of date is pointed at.
+  const what = !inParagraph(above) ? "the line below. " : label === "Out of date" ? "the next sentence. " : "";
+  return `${label}: ${what}${flat(d.how).replaceAll('"', "'")} [${flat(other.title).replace(/[[\]]/g, "")}](${linkOf(other.docId)}): "${quote}"`;
 }
 
 /**
@@ -388,7 +393,7 @@ export function markPage(body: string, found: readonly Disagreement[], old: Read
     for (const [side, other] of [d.sides, [...d.sides].reverse()] as [DisagreementSide, DisagreementSide][]) {
       if (side.role === "cause") continue;
       current.forEach((l, at) => {
-        if (!both[at] && !told(at) && restsOn(l, side)) above[at]!.push(`${bulletOf(l)}${markOf(d, other, today)}`);
+        if (!both[at] && !told(at) && restsOn(l, side)) above[at]!.push(`${bulletOf(l)}${markOf(d, other, today, l)}`);
       });
     }
   }
@@ -399,7 +404,8 @@ export function markPage(body: string, found: readonly Disagreement[], old: Read
     if (!waits[at] || (above[at]!.length === 0 && waits[at - 1])) return;
     let end = at;
     while (end < waits.length && runs(end)) end++;
-    above[at]!.push(`${bulletOf(lines[at]!)}Not accepted yet: the ${end - at === 1 ? "line" : `${end - at} lines`} below.`);
+    const [first, many] = [lines[at]!, end - at];
+    above[at]!.push(inParagraph(first) ? `Not accepted yet: the next ${many === 1 ? "sentence" : `${many} sentences`}.` : `${bulletOf(first)}Not accepted yet: the ${many === 1 ? "line" : `${many} lines`} below.`);
   });
   return { body: lines.flatMap((l, i) => [...above[i]!, l]).join("\n"), marks: [...new Set(above.flat().map(lineKey))] };
 }
