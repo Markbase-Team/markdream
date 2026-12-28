@@ -42,11 +42,12 @@ const PICK_SCHEMA: { [key: string]: Json } = {
   additionalProperties: false,
 };
 
-export function pickRequest(catalog: string, doc: CheckDoc): ModelRequest {
+export function pickRequest(catalog: string, doc: CheckDoc, repeats: boolean): ModelRequest {
   return {
     task: "judge",
     system: PICK_SYSTEM,
     context: catalog,
+    repeats,
     prompt: `The new document is in the catalog as ${doc.id}: never pick it.\n\nNew document: ${doc.title}\n\n${doc.text}`,
     schema: PICK_SCHEMA,
   };
@@ -112,12 +113,13 @@ const COMPARE_SCHEMA: { [key: string]: Json } = {
 
 const describe = (d: CheckDoc) => `Document: ${d.title} (last changed ${day(d.updatedAt)})\nWhole document\n\n${d.text}`;
 
-/** One pair of whole documents. A goes in the cached context: it is compared with several others in a row. */
-export function compareRequest(a: CheckDoc, b: CheckDoc, today: string): ModelRequest {
+/** One pair of whole documents. A goes in the context: it may be compared with several others in a row (`repeats`). */
+export function compareRequest(a: CheckDoc, b: CheckDoc, today: string, repeats: boolean): ModelRequest {
   return {
     task: "judge",
     system: COMPARE_SYSTEM,
     context: `=== A ===\n${describe(a)}`,
+    repeats,
     prompt: `Today is ${day(today)}.\n\nPair 1\n\n=== A ===\n(the document given above)\n\n=== B ===\n${describe(b)}`,
     schema: COMPARE_SCHEMA,
   };

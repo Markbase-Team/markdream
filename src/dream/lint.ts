@@ -71,8 +71,8 @@ export type DocOf = (docId: string) => { title: string; text: string } | null;
 const pageText = (p: Page) => `=== Page ${p.slug} (${p.domain || "Other"}) ===\n# ${p.title}\n\n${p.body}`;
 
 /** The request that checks one batch of pages, with the outline of every page for context. */
-export function lintRequest(batch: readonly Page[], all: readonly Page[]): ModelRequest {
-  return { task: "judge", system: LINT_SYSTEM, context: `Every page in memory:\n${outlineOf(all)}`, prompt: `Pages to check:\n\n${batch.map(pageText).join("\n\n")}`, schema: LINT_SCHEMA };
+export function lintRequest(batch: readonly Page[], all: readonly Page[], repeats: boolean): ModelRequest {
+  return { task: "judge", system: LINT_SYSTEM, context: `Every page in memory:\n${outlineOf(all)}`, prompt: `Pages to check:\n\n${batch.map(pageText).join("\n\n")}`, schema: LINT_SCHEMA, repeats };
 }
 
 /**
@@ -192,8 +192,9 @@ export async function lint(input: LintInput): Promise<Linted> {
 
   const asked: ReturnType<typeof parseLint> = { missingPages: [], missingLinks: [] };
   const all = [...pages.values()];
-  for (const batch of batchesOf(all, input.batchChars)) {
-    const answer = parseLint(await input.model.complete(lintRequest(batch, all)), slugs);
+  const batches = batchesOf(all, input.batchChars);
+  for (const batch of batches) {
+    const answer = parseLint(await input.model.complete(lintRequest(batch, all, batches.length > 1)), slugs);
     asked.missingPages.push(...answer.missingPages);
     asked.missingLinks.push(...answer.missingLinks);
   }

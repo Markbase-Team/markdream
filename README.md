@@ -195,13 +195,13 @@ Markdream meets the world through three small interfaces, so it can sit inside a
 |---|---|---|
 | `Source` | `FolderSource` | a workspace's documents, a git tree, a Notion or Confluence export |
 | `MemoryDir` | `FolderMemory`, `MapMemory` | a database or object storage |
-| `Model` | `AnthropicModel` (Claude, structured outputs, cached context), `ClaudeCodeModel` | any model that can answer to a JSON schema |
+| `Model` | `AnthropicModel` (Claude, structured outputs, a context that repeats cached), `ClaudeCodeModel` | any model that can answer to a JSON schema |
 
 ## Models
 
 `ClaudeCodeModel` asks the Claude Code on this computer instead of the API. Each request is one `claude -p` with no tools, no MCP servers and none of your own instructions, in an empty folder, so it can only read the request and answer. `ClaudeCodeAgentModel` does the same for an agent: a conversation is one `claude -p` that has the agent's own tools and no others. Its limit then counts what the same requests would cost through the API.
 
-`AnthropicModel` uses `claude-sonnet-5-6` for both tasks by default: filing at low effort, judging at high. Set `MARKDREAM_EXTRACT_MODEL` / `MARKDREAM_JUDGE_MODEL`, or pass `extractModel` / `judgeModel`, to pick others. An agent uses the same model at medium effort: `MARKDREAM_AGENT_MODEL` picks another, whose price must be known, because its spending is limited. Requests a safety classifier declines fall back to another model on the server.
+`AnthropicModel` uses `claude-sonnet-5-6` for both tasks by default: filing at low effort, judging at high. Set `MARKDREAM_EXTRACT_MODEL` / `MARKDREAM_JUDGE_MODEL`, or pass `extractModel` / `judgeModel`, to pick others. An agent uses the same model at medium effort: `MARKDREAM_AGENT_MODEL` picks another, whose price must be known, because its spending is limited. With `MARKDREAM_AGENT_CHECK_MODEL` too, that Claude model looks for what documents disagree on, in a conversation of its own before the pages are written: `MARKDREAM_AGENT_MODEL=claude-haiku-5-5 MARKDREAM_AGENT_CHECK_MODEL=claude-sonnet-5-6` has the cheap model write and the better one judge. In code, it is the `checker` of an `AgentModel`. Requests a safety classifier declines fall back to another model on the server, except those to Haiku, which has none.
 
 ## Develop
 

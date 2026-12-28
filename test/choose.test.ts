@@ -27,6 +27,16 @@ describe("which model is used", () => {
   });
 });
 
+describe("a model of its own for what documents disagree on", () => {
+  const checker = { MARKDREAM_AGENT_CHECK_MODEL: "claude-sonnet-5-6" };
+  it("is Claude, beside whichever model writes the pages", () => {
+    assert.equal(agentMaker(false, {})(ignore).checker, undefined);
+    assert.ok(agentMaker(false, { ...checker, MARKDREAM_AGENT_MODEL: "claude-haiku-5-5" })(ignore).checker instanceof AnthropicAgentModel);
+    assert.ok(agentMaker(false, { ...checker, ...OTHER })(ignore).checker instanceof AnthropicAgentModel);
+    assert.ok(agentMaker(true, checker)(ignore).checker instanceof ClaudeCodeAgentModel);
+  });
+});
+
 describe("a limit in dollars", () => {
   it("is above 0, and never anything else", () => {
     assert.equal(dollars("--limit", "2.5"), 2.5);

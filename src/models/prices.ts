@@ -34,6 +34,9 @@ export function costOf({ model, price: own, inputTokens, outputTokens, cacheRead
   return long ? cost * 5 : cost;
 }
 
+/** Haiku answers at more length than the larger models, and is cheap enough to let it: its answers were cut off at 32,000 tokens. */
+export const maxOutputOf = (model: string, others: number): number => (model.startsWith("claude-haiku-5-5") ? 64_000 : others);
+
 /** Bytes of text in a token, at the fewest: most text has more. */
 const BYTES_A_TOKEN = 2;
 

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { AGENT_SYSTEM, TOOLS } from "../agent/prompt.ts";
+import { AGENT_SYSTEM, CHECK_SYSTEM, CHECK_TOOLS, PAGES_SYSTEM, PAGES_TOOLS, TOOLS } from "../agent/prompt.ts";
 import type { JsonObject } from "../json.ts";
 import { DEFAULT_MODEL, type ModelUsage } from "../models/anthropic.ts";
 import type { AgentModel, ToolAnswer, ToolCall } from "../ports.ts";
@@ -21,10 +21,15 @@ export class ScriptedAgent implements AgentModel {
   tokens = 1000;
   model = DEFAULT_MODEL;
   onUsage: (usage: ModelUsage) => void = () => {};
+  /** Another, that looks for disagreements before this one writes pages. */
+  checker?: ScriptedAgent;
+  /** It is such a checker. */
+  checks = false;
 
   open(system: string, tools: readonly { name: string }[]) {
-    assert.equal(system, AGENT_SYSTEM);
-    assert.equal(tools.length, TOOLS.length);
+    const alone = !this.checker && !this.checks;
+    assert.equal(system, alone ? AGENT_SYSTEM : this.checks ? CHECK_SYSTEM : PAGES_SYSTEM);
+    assert.deepEqual(tools, alone ? TOOLS : this.checks ? CHECK_TOOLS : PAGES_TOOLS);
     const script = this.scripts.shift();
     const told: string[] = [];
     this.told.push(told);

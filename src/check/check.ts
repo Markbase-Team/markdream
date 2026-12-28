@@ -1,7 +1,7 @@
 import { hashOf, titleOf } from "../markdown.ts";
 import { inPool, Saver, StoppedError } from "../pool.ts";
 import type { MemoryDir, Model, Source } from "../ports.ts";
-import type { Disagreement } from "../types.ts";
+import type { Disagreement, Json } from "../types.ts";
 import { applyReview, catalogOf, compareRequest, oneCorrectionEach, parseCompare, parsePick, pickRequest, reviewRequest, isUpcoming, withAcceptance, type CheckDoc } from "./prompts.ts";
 
 export interface CheckOptions {
@@ -123,6 +123,14 @@ export class Check {
     const taken = new Set<string>();
     let done = 0;
 
+    // The catalog is read from the model's cache only once a first answer has put it there.
+    let first: Promise<Json> | null = null;
+    const pick = async (doc: CheckDoc) => {
+      const ask = () => this.model.complete(pickRequest(catalog, doc, changed.length > 1));
+      if (!first) return (first = ask());
+      await first.catch(() => null);
+      return ask();
+    };
     const all = await inPool(changed, this.concurrency, async (doc) => {
       if (result.pairs >= this.maxPairs) {
         result.waiting.push(doc.id);
@@ -135,16 +143,19 @@ export class Check {
         const mine = Object.values(state.pairs).filter((p) => p.docs.includes(doc.id));
         // A document it disagreed with is always read again: that is how a fixed disagreement goes away.
         const disagreed = mine.filter((p) => p.disagreements.length > 0).map((p) => p.docs.find((id) => id !== doc.id)!);
-        const picked = docs.size > 1 ? parsePick(await this.model.complete(pickRequest(catalog, doc))) : [];
-        for (const id of new Set([...disagreed, ...picked])) {
-          const other = docs.get(id);
+        const picked = docs.size > 1 ? parsePick(await pick(doc)) : [];
+        // Taken all at once: requests that begin with one document then follow each other, and read it from the model's cache.
+        const others = [...new Set([...disagreed, ...picked])].filter((id) => {
           const key = keyOf(doc.id, id);
           const known = state.pairs[key];
-          if (!other || id === doc.id || taken.has(key) || (known && isCurrent(known))) continue;
-          taken.add(key);
+          return docs.has(id) && id !== doc.id && !taken.has(key) && !(known && isCurrent(known));
+        });
+        for (const id of others) taken.add(keyOf(doc.id, id));
+        for (const id of others) {
+          const [key, other] = [keyOf(doc.id, id), docs.get(id)!];
           pairs++;
           result.pairs++;
-          let disagreements = parseCompare(await this.model.complete(compareRequest(doc, other, today)), doc, other);
+          let disagreements = parseCompare(await this.model.complete(compareRequest(doc, other, today, others.length > 1)), doc, other);
           // A correction is written from one sentence. Read it in its whole document before anyone is offered it.
           const review = reviewRequest(doc, other, disagreements);
           if (review) disagreements = applyReview(await this.model.complete(review), disagreements);

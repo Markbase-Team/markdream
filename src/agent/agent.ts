@@ -7,12 +7,12 @@ import { findingOf } from "../findings.ts";
 import type { JsonObject } from "../json.ts";
 import { linesOf } from "../markdown.ts";
 import { inPool, StoppedError } from "../pool.ts";
-import type { AgentChat, AgentModel, MemoryDir, ToolAnswer, ToolCall } from "../ports.ts";
+import type { AgentChat, AgentModel, MemoryDir, ToolAnswer, ToolCall, ToolSpec } from "../ports.ts";
 import { ModelAnswerError } from "../models/anthropic.ts";
 import { schemaProblem } from "../schema.ts";
 import { SourceRefusal, type FileEntry, type AgentSource, type PageEntry, type SourceFile } from "../sources/vault.ts";
 import type { Disagreement, Finding } from "../types.ts";
-import { AGENT_SYSTEM, TOOLS } from "./prompt.ts";
+import { AGENT_SYSTEM, CHECK_SYSTEM, CHECK_TOOLS, PAGES_SYSTEM, PAGES_TOOLS, TOOLS } from "./prompt.ts";
 import { lostWithout, problemsOf, staleLines, uncitedLines, withoutNotes, type CitedTexts } from "./rules.ts";
 
 // The dream as an agent. It is told which documents changed, looks at what it
@@ -24,6 +24,10 @@ import { lostWithout, problemsOf, staleLines, uncitedLines, withoutNotes, type C
 // conversation grows without end. What it has done so far is kept as it goes:
 // a run that is cut off goes on from there, and one that reaches its spending
 // limit gives what it has.
+//
+// Writing pages is most of the work and judging what documents disagree on the
+// harder part, so each may have a model of its own. Then every few documents
+// have two conversations: the checker's first, and the writer is told what it found.
 
 /** Why the agent ended before it was through. */
 export type EndedBy = "limit" | "model" | null;
@@ -87,6 +91,18 @@ interface Work {
   pages: { [id: string]: AgentPage };
   found: Disagreement[];
   settled: string[];
+  /** Documents the checker is through with. Only when it has a model of its own. */
+  checked?: string[];
+}
+
+/** What one conversation is for. */
+interface Part {
+  model: AgentModel;
+  system: string;
+  tools: readonly ToolSpec[];
+  /** The documents it is through with. */
+  through: string[];
+  checks: boolean;
 }
 
 type ChangedDoc = (FileEntry & { state: "changed" }) | { id: string; state: "deleted" };
@@ -139,7 +155,7 @@ export class VaultAgent {
       for (let i = 0; i < docs.length && !endedBy; i += AT_ONCE) {
         if (this.o.stopping?.()) throw new StoppedError("The agent was stopped between two documents.");
         this.o.onProgress?.(through(), total);
-        const end = await this.converse(docs.slice(i, i + AT_ONCE));
+        const end = await this.workOn(docs.slice(i, i + AT_ONCE));
         failures = end === "model" ? failures + 1 : 0;
         if (end === "limit" || failures === MAX_FAILED) endedBy = end;
       }
@@ -150,27 +166,42 @@ export class VaultAgent {
     return { pages: this.changedPages(), findings: oneCorrectionEach(found).map((d) => findingOf(d, this.today)), settled, done, failed, endedBy };
   }
 
+  /** Check a few changed documents, and bring the pages up to date with them: in one conversation, or in two when each has a model. */
+  private async workOn(docs: readonly ChangedDoc[]): Promise<EndedBy> {
+    const { model } = this.o;
+    const { done } = this.work;
+    if (!model.checker) return this.converse(docs, { model, system: AGENT_SYSTEM, tools: TOOLS, through: done, checks: false });
+    const checked = (this.work.checked ??= []);
+    // Of a deleted document nothing is left to compare.
+    const toCheck = docs.filter((d) => d.state === "changed" && !checked.includes(d.id));
+    const end = toCheck.length ? await this.converse(toCheck, { model: model.checker, system: CHECK_SYSTEM, tools: CHECK_TOOLS, through: checked, checks: true }) : null;
+    // One that could not be checked is not done, so the next run gets all of it again.
+    const rest = docs.filter((d) => d.state === "deleted" || checked.includes(d.id));
+    if (end === "limit" || !rest.length) return end;
+    return (await this.converse(rest, { model, system: PAGES_SYSTEM, tools: PAGES_TOOLS, through: done, checks: false })) ?? end;
+  }
+
   /** Work through a few changed documents. Says why it ended before they were done, when the run may not go on for that. */
-  private async converse(docs: readonly ChangedDoc[]): Promise<EndedBy> {
+  private async converse(docs: readonly ChangedDoc[], part: Part): Promise<EndedBy> {
     this.files = new Map();
     this.older = new Map();
     this.seen = new Set(docs.filter((d) => d.state === "deleted").map((d) => d.id));
     this.open = new Set();
     this.persons = new Set();
-    const left = () => docs.filter((d) => !this.work.done.includes(d.id));
+    const left = () => docs.filter((d) => !part.through.includes(d.id));
     let error = "The dream did not finish with it.";
     let end: EndedBy = null;
-    const chat = this.o.model.open(AGENT_SYSTEM, TOOLS);
+    const chat = part.model.open(part.system, part.tools);
     try {
-      let next: string | ToolAnswer[] = await this.opening(docs);
+      let next: string | ToolAnswer[] = await this.opening(docs, part);
       let reminded = false;
       for (let turn = 0; turn < MAX_TURNS && left().length > 0; turn++) {
         const calls = await this.say(chat, next);
         if (calls.length > 0) {
-          const before = this.work.done.length;
+          const before = part.through.length;
           next = [];
-          for (const call of calls) next.push(await this.answer(call, docs));
-          if (this.work.done.length > before && left().length > 0 && this.o.stopping?.()) throw new StoppedError("The agent was stopped between two documents.");
+          for (const call of calls) next.push(await this.answer(call, docs, part));
+          if (part.through.length > before && left().length > 0 && this.o.stopping?.()) throw new StoppedError("The agent was stopped between two documents.");
         } else {
           if (reminded) break;
           reminded = true;
@@ -199,25 +230,29 @@ export class VaultAgent {
   }
 
   /** What a conversation begins with: the pages there are, and the documents to work through with the pages that cite them. */
-  private async opening(docs: readonly ChangedDoc[]): Promise<string> {
+  private async opening(docs: readonly ChangedDoc[], { checks }: Part): Promise<string> {
+    const about = (d: ChangedDoc & { state: "changed" }) => `Document "${d.title}", id ${d.id}, at ${d.path}, changed ${d.updatedAt.slice(0, 10)}\nIt begins: ${JSON.stringify(cut(d.opens, 300))}`;
+    if (checks) return `Today is ${this.today}.\n\nDocuments that changed:\n\n${docs.map((d) => about(d as ChangedDoc & { state: "changed" })).join("\n\n")}`;
     const live = this.livePages();
     const outline = live.length > PAGES_NAMED ? `There are ${live.length} pages. Search for the ones you need.` : live.map((p) => `- ${p.slug} | ${p.title} | ${p.id}`).join("\n") || "(none yet)";
-    const about: string[] = [];
+    const changed: string[] = [];
     for (const d of docs) {
       const citing = await this.pagesCiting(d.id);
       const cited = citing.length ? `Pages that cite it: ${citing.map((p) => `${p.slug} (${p.id})`).join(", ")}` : "No page cites it.";
-      about.push(d.state === "deleted" ? `Document ${d.id} was deleted. What pages say from it is in no document any more, so it moves to History or goes.\n${cited}` : `Document "${d.title}", id ${d.id}, at ${d.path}, changed ${d.updatedAt.slice(0, 10)}\nIt begins: ${JSON.stringify(cut(d.opens, 300))}\n${cited}`);
+      changed.push(d.state === "deleted" ? `Document ${d.id} was deleted. What pages say from it is in no document any more, so it moves to History or goes.\n${cited}` : `${about(d)}\n${cited}`);
     }
-    return `Today is ${this.today}.\n\nPages (name | title | id):\n${outline}\n\nDocuments that changed:\n\n${about.join("\n\n")}`;
+    const disagree = this.o.model.checker ? this.work.found.filter((f) => f.sides.some((s) => docs.some((d) => d.id === s.docId))) : [];
+    const found = disagree.length ? `\n\nWhat was found to disagree:\n\n${disagree.map((f) => `${f.how}\n${f.sides.map((s) => `- ${s.docId}: ${JSON.stringify(s.anchor.exact)}`).join("\n")}`).join("\n\n")}` : "";
+    return `Today is ${this.today}.\n\nPages (name | title | id):\n${outline}\n\nDocuments that changed:\n\n${changed.join("\n\n")}${found}`;
   }
 
-  private async answer(call: ToolCall, docs: readonly ChangedDoc[]): Promise<ToolAnswer> {
+  private async answer(call: ToolCall, docs: readonly ChangedDoc[], part: Part): Promise<ToolAnswer> {
     try {
-      const spec = TOOLS.find((t) => t.name === call.name);
+      const spec = part.tools.find((t) => t.name === call.name);
       if (!spec) throw new Refusal("There is no such tool.");
       const problem = schemaProblem(call.input, spec.input, "input");
       if (problem) throw new Refusal(problem);
-      return { id: call.id, text: await this.use(call.name, call.input as JsonObject, docs) };
+      return { id: call.id, text: await this.use(call.name, call.input as JsonObject, docs, part.through) };
     } catch (e) {
       if (e instanceof Refusal || e instanceof SourceRefusal) return { id: call.id, text: e.message, refused: true };
       throw e;
@@ -225,7 +260,7 @@ export class VaultAgent {
   }
 
   /** The schema was checked, so every field is there and of its type. */
-  private async use(name: string, input: JsonObject, docs: readonly ChangedDoc[]): Promise<string> {
+  private async use(name: string, input: JsonObject, docs: readonly ChangedDoc[], through: string[]): Promise<string> {
     const text = (field: string) => (input[field] as string).trim();
     switch (name) {
       case "list":
@@ -249,7 +284,7 @@ export class VaultAgent {
       case "settle":
         return this.settle(text("finding"));
       default:
-        return this.done(text("document"), docs);
+        return this.done(text("document"), docs, through);
     }
   }
 
@@ -286,7 +321,7 @@ export class VaultAgent {
       return `"${file.title}" as it was at version ${version}. Only a line under History may cite this.${partOf(file.text, from)}`;
     }
     this.seen.add(id);
-    const open = file.findings ?? [];
+    const open = (file.findings ?? []).filter((f) => !this.work.settled.includes(f.id));
     for (const f of open) this.open.add(f.id);
     const notes = [
       `Document "${file.title}", changed ${file.updatedAt.slice(0, 10)}. Cite it as [${file.title.replace(/[[\]]/g, "")}](${linkOf(id)}).`,
@@ -386,10 +421,10 @@ export class VaultAgent {
     return "Settled.";
   }
 
-  private async done(id: string, docs: readonly ChangedDoc[]): Promise<string> {
+  private async done(id: string, docs: readonly ChangedDoc[], through: string[]): Promise<string> {
     if (!docs.some((d) => d.id === id)) throw new Refusal("This is not one of the documents you were told changed.");
     if (!this.seen.has(id)) throw new Refusal("You have not read it.");
-    if (!this.work.done.includes(id)) this.work.done.push(id);
+    if (!through.includes(id)) through.push(id);
     await this.keep();
     return "Good.";
   }

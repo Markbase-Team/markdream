@@ -181,11 +181,12 @@ export function changeOf(before: string | null, after: string | null, cap = 80):
 }
 
 /** The request that edits a set of pages from one document. */
-export function writeRequest(doc: ShownDoc, change: string, pages: readonly Page[], today: string): ModelRequest {
+export function writeRequest(doc: ShownDoc, change: string, pages: readonly Page[], today: string, repeats: boolean): ModelRequest {
   return {
     task: "judge",
     system: WRITE_SYSTEM,
     context: shown(doc),
+    repeats,
     prompt: `Today is ${today}.\n\nWhat changed in the document: ${change}\n\nPages to update:\n\n${pages.map(pageForModel).join("\n\n")}`,
     schema: EDITS_SCHEMA,
   };

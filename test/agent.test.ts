@@ -406,4 +406,67 @@ describe("the agent", () => {
     // Only the last of them was left.
     assert.equal(agent.told.length, 1);
   });
+
+  describe("with a model of its own for what documents disagree on", () => {
+    let checker: ScriptedAgent;
+    beforeEach(() => {
+      checker = new ScriptedAgent();
+      checker.checks = true;
+      agent.checker = checker;
+    });
+    const both = () => {
+      checker.onUsage = (u) => agent.onUsage(u);
+    };
+    const clash: Ask = ["report", { a: "d1", b: "d2", verdict: "conflicts", a_quote: "Seats: 5.", b_quote: "Seats: 9.", reason: "Two numbers of seats." }];
+
+    it("checks first, and tells the one that writes what it found", async () => {
+      doc("d1", "Seats: 5.");
+      doc("d2", "Seats: 9.");
+      t.keeper.changed.push({ id: "gone", state: "deleted" });
+      checker.scripts = [[() => [["read", { id: "d1" }], ["read", { id: "d2" }], clash, ["done", { document: "d1" }], ["write_page", {}]], ({ answers }) => {
+        assert.match(refusal(answers, 4), /no such tool/);
+        return [["done", { document: "d2" }]];
+      }]];
+      agent.scripts = [[
+        ({ text }) => {
+          assert.match(text, /What was found to disagree:\n\nTwo numbers of seats\.\n- d1: "Seats: 5\."\n- d2: "Seats: 9\."/);
+          assert.match(text, /Document gone was deleted/);
+          return [["read", { id: "d1" }], ["read", { id: "d2" }], clash, ...["d1", "d2", "gone"].map((document): Ask => ["done", { document }])];
+        },
+      ]];
+      both();
+      const r = await run();
+      assert.doesNotMatch(checker.told[0]![0]!, /gone|Pages/);
+      assert.match(agent.told[0]![0]!, /No page cites it/);
+      assert.deepEqual([[...r.result.done].sort(), r.result.failed, r.result.findings.length, r.result.endedBy], [["d1", "d2", "gone"], [], 1, null]);
+    });
+
+    it("writes nothing from a document that could not be checked, and does not check one twice", async () => {
+      doc("d1", "Seats: 5.");
+      doc("d2", "Seats: 9.");
+      const declined = () => new ModelAnswerError("The model stopped (refusal).");
+      checker.scripts = [[() => [["read", { id: "d1" }], ["done", { document: "d1" }]], declined]];
+      both();
+      const r = await run();
+      assert.deepEqual([r.result.done, r.result.failed], [["d1"], [{ id: "d2", error: "The model stopped (refusal)." }]]);
+      assert.doesNotMatch(agent.told[0]![0]!, /id d2/);
+      // None could be: there is nothing to write from.
+      checker.scripts = [[declined]];
+      agent.told = [];
+      assert.deepEqual([(await run()).result.failed.length, agent.told.length], [2, 0]);
+      // Cut off after the check: the next worker goes on with the pages.
+      agent.scripts = [[() => new Error("cut off")]];
+      await assert.rejects(run(), /cut off/);
+      checker.told = [];
+      assert.deepEqual([(await go()).result.done.length, checker.told.length], [2, 0]);
+    });
+
+    it("spends from the same limit", async () => {
+      doc("d1", "Seats: 5.");
+      checker.tokens = 100_000;
+      both();
+      const r = await run(0.5);
+      assert.deepEqual([r.result.endedBy, r.result.done, agent.told.flat()], ["limit", [], []]);
+    });
+  });
 });

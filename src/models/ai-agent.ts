@@ -2,7 +2,7 @@ import { jsonSchema, streamText, tool, type JSONValue, type LanguageModel, type 
 import type { AgentChat, AgentModel, ToolAnswer, ToolCall, ToolSpec } from "../ports.ts";
 import type { Json } from "../types.ts";
 import { ModelAnswerError, type ModelUsage } from "./anthropic.ts";
-import { costOf, tokensAtMost, type Price } from "./prices.ts";
+import { costOf, maxOutputOf, tokensAtMost, type Price } from "./prices.ts";
 
 type ProviderOptions = NonNullable<SystemModelMessage["providerOptions"]>;
 
@@ -19,6 +19,7 @@ export interface AiAgentOptions {
   maxRetries?: number;
 }
 
+/** Tokens in one answer. */
 const MAX_OUTPUT = 16_000;
 
 /**
@@ -29,6 +30,7 @@ const MAX_OUTPUT = 16_000;
  * so a provider's cache holds and its thinking stays valid.
  */
 export class AiAgentModel implements AgentModel {
+  checker?: AgentModel;
   private readonly o: AiAgentOptions;
 
   constructor(options: AiAgentOptions) {
@@ -37,6 +39,7 @@ export class AiAgentModel implements AgentModel {
 
   open(system: string, specs: readonly ToolSpec[]): AgentChat {
     const { model, price, onUsage, providerOptions, systemOptions, maxRetries } = this.o;
+    const maxOutputTokens = maxOutputOf(model.modelId, MAX_OUTPUT);
     const tools: ToolSet = Object.fromEntries(specs.map((t) => [t.name, tool({ description: t.description, inputSchema: jsonSchema(t.input), strict: true })]));
     const instructions: SystemModelMessage = { role: "system", content: system, ...(systemOptions && { providerOptions: systemOptions }) };
     const messages: ModelMessage[] = [];
@@ -49,7 +52,7 @@ export class AiAgentModel implements AgentModel {
         ? { role: "user", content: next }
         : { role: "tool", content: next.map((a) => ({ type: "tool-result", toolCallId: a.id, toolName: asked.get(a.id)!, output: { type: a.refused ? "error-text" : "text", value: a.text } })) };
     return {
-      atMost: (next) => costOf({ model: model.modelId, price, inputTokens: 0, outputTokens: MAX_OUTPUT, cacheReadTokens: 0, cacheWriteTokens: said + tokensAtMost(JSON.stringify(messageOf(next))) }),
+      atMost: (next) => costOf({ model: model.modelId, price, inputTokens: 0, outputTokens: maxOutputTokens, cacheReadTokens: 0, cacheWriteTokens: said + tokensAtMost(JSON.stringify(messageOf(next))) }),
       send: async (next) => {
         messages.push(messageOf(next));
         const started = performance.now();
@@ -59,7 +62,7 @@ export class AiAgentModel implements AgentModel {
           instructions,
           messages,
           tools,
-          maxOutputTokens: MAX_OUTPUT,
+          maxOutputTokens,
           ...(providerOptions && { providerOptions }),
           ...(maxRetries !== undefined && { maxRetries }),
           onError: ({ error }) => void (failure ??= error instanceof Error ? error : new Error(JSON.stringify(error))),

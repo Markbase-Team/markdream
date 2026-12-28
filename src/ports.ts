@@ -8,8 +8,10 @@ export interface ModelRequest {
   /** Which kind of step is asking: a host may route writing to one model and judging to another. */
   task: "extract" | "judge";
   system: string;
-  /** Text that repeats across calls (a whole document): a host should cache it. */
+  /** Text that other calls may begin with too: a whole document, or the outline of every page. */
   context?: string;
+  /** Another call with the same beginning comes after this one, or came before it: a host should cache it. Without it a cache is paid for and never read. */
+  repeats?: boolean;
   prompt: string;
   /** JSON Schema the answer must follow. */
   schema: { [key: string]: Json };
@@ -56,6 +58,8 @@ export interface AgentChat {
 /** A model that works through a task by itself, with tools. */
 export interface AgentModel {
   open(system: string, tools: readonly ToolSpec[]): AgentChat;
+  /** The model that looks for what documents disagree on, before this one writes the pages. Left out: this one does both. */
+  checker?: AgentModel | undefined;
 }
 
 /** Where documents come from: a folder, a git tree, an app's database. */

@@ -17,14 +17,25 @@ export function modelMaker(claudeCode: boolean, settings: ModelSettings): MakeMo
   return (onUsage) => (claudeCode ? new ClaudeCodeModel({ ...models, onUsage }) : new AnthropicModel({ ...models, onUsage }));
 }
 
-/** The agent's model: Claude at work with tools, through the same two, or another model behind an address of its own. */
+/**
+ * The agent's model: Claude at work with tools, through the same two, or
+ * another model behind an address of its own. MARKDREAM_AGENT_CHECK_MODEL is a
+ * Claude model that looks for what documents disagree on, and leaves the pages
+ * to the first.
+ */
 export function agentMaker(claudeCode: boolean, settings: ModelSettings): MakeAgent {
-  const { MARKDREAM_AGENT_MODEL: model, MARKDREAM_AGENT_URL: url, MARKDREAM_AGENT_KEY: key, MARKDREAM_AGENT_PRICE: price } = settings;
+  const { MARKDREAM_AGENT_CHECK_MODEL: checkModel, MARKDREAM_AGENT_MODEL: model, MARKDREAM_AGENT_URL: url, MARKDREAM_AGENT_KEY: key, MARKDREAM_AGENT_PRICE: price } = settings;
+  const Claude = claudeCode ? ClaudeCodeAgentModel : AnthropicAgentModel;
+  /** Both, as one. */
+  const withChecker = (agent: AgentModel, onUsage: (usage: ModelUsage) => void): AgentModel => {
+    if (checkModel) agent.checker = new Claude({ onUsage, model: checkModel });
+    return agent;
+  };
   if (url && !claudeCode) {
     if (!model) throw new Error("Set MARKDREAM_AGENT_MODEL to the model to use at MARKDREAM_AGENT_URL.");
-    return (onUsage) => compatibleAgent({ model, url, key, price: price ?? "", onUsage });
+    return (onUsage) => withChecker(compatibleAgent({ model, url, key, price: price ?? "", onUsage }), onUsage);
   }
-  return (onUsage) => new (claudeCode ? ClaudeCodeAgentModel : AnthropicAgentModel)({ onUsage, ...(model && { model }) });
+  return (onUsage) => withChecker(new Claude({ onUsage, ...(model && { model }) }), onUsage);
 }
 
 /** A limit in dollars. One that is not a number must not mean no limit. */

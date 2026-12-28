@@ -39,6 +39,7 @@ const LOOKS = new Set(["list", "search", "read", "history"]);
  */
 export class ClaudeCodeAgentModel implements AgentModel {
   private readonly command: string;
+  checker?: AgentModel;
   private readonly model: string;
   private readonly onUsage: (usage: ModelUsage) => void;
 

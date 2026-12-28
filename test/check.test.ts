@@ -56,6 +56,35 @@ const A: Doc = { id: "a.md", title: "Policy", text: "# A\n\nprice: ten\nowner: f
 const B: Doc = { id: "b.md", text: "# Playbook\n\nprice: twelve\n" };
 const C: Doc = { id: "c.md", text: "# Notes\n\nowner: finance\n" };
 
+describe("the model's cache", () => {
+  it("is paid for only where a later request reads it", async () => {
+    /** By how a request begins: how many there were, and whether one began before the first was answered. */
+    const begun = new Map<string, { calls: number; answered: boolean; early: number; marked: Set<boolean> }>();
+    const inner = new CheckModel();
+    const model: Model = {
+      complete: async (request) => {
+        const key = `${request.system}\n${request.context}`;
+        const seen = begun.get(key) ?? { calls: 0, answered: false, early: 0, marked: new Set() };
+        begun.set(key, seen);
+        if (seen.calls++ && !seen.answered) seen.early++;
+        seen.marked.add(!!request.repeats);
+        const answer = await inner.complete(request);
+        seen.answered = true;
+        return answer;
+      },
+    };
+    const run = (docs: readonly Doc[]) => new Check({ model, state: new MapMemory(), concurrency: 4 }).run(sourceOf(docs));
+    await run([A, B, C]);
+    // The outline of every document, and the first one, which is compared with both others.
+    const repeated = [...begun.values()].filter((b) => b.calls > 1);
+    assert.deepEqual(repeated.map((b) => [b.calls, b.early, [...b.marked]]), [[3, 0, [true]], [2, 0, [true]]]);
+    for (const b of begun.values()) if (b.calls === 1) assert.deepEqual([...b.marked], [false]);
+    // A first request that fails holds up nobody.
+    inner.failing.add("New document: Policy");
+    assert.equal((await run([A, B, C])).checked, 2);
+  });
+});
+
 describe("whole-document check", () => {
   it("compares each pair once and reports both passages", async () => {
     const { check, model, events } = setup();
@@ -179,10 +208,10 @@ describe("check prompts", () => {
 
   it("shows the catalog and both documents, with their dates", () => {
     assert.equal(catalogOf([a]), "=== Catalog ===\n- id: a\n  title: A\n  date: 2026-12-01\n  opens: The annual plan is **20%** off. Seats: 5.");
-    const pick = pickRequest("CATALOG", a);
+    const pick = pickRequest("CATALOG", a, true);
     assert.deepEqual([pick.task, pick.context], ["judge", "CATALOG"]);
     assert.match(pick.prompt, /in the catalog as a: never pick it/);
-    const compare = compareRequest(a, b, "2026-12-24T00:00:00Z");
+    const compare = compareRequest(a, b, "2026-12-24T00:00:00Z", false);
     assert.match(compare.context!, /^=== A ===\nDocument: A \(last changed 2026-12-01\)/);
     assert.match(compare.prompt, /^Today is 2026-12-24\.[\s\S]*Document: B/);
   });

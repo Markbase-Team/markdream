@@ -4,7 +4,7 @@ import { createServer, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { after, before, beforeEach, describe, it } from "node:test";
 import { TOOLS } from "../src/agent/prompt.ts";
-import { AnthropicAgentModel, costOf, ModelAnswerError, type ModelUsage } from "../src/index.ts";
+import { AnthropicAgentModel, AnthropicModel, costOf, ModelAnswerError, type ModelUsage } from "../src/index.ts";
 import type { JsonObject } from "../src/json.ts";
 import { compatibleAgent } from "../src/models/compatible-agent.ts";
 import type { ToolAnswer } from "../src/ports.ts";
@@ -119,6 +119,34 @@ describe("the agent on Claude", () => {
     // Halfway through an answer.
     answers = [(response) => stream(response, [{ type: "error", error: { type: "overloaded_error", message: "Overloaded" } }], true)];
     await assert.rejects(open().send("Look."), /Overloaded/);
+  });
+});
+
+describe("Haiku, and the fixed steps", () => {
+  const said = (text: string): Answer => (response) =>
+    stream(response, [
+      { type: "message_start", message: { id: "m", type: "message", role: "assistant", model: "m", content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 10, output_tokens: 1 } } },
+      { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
+      { type: "content_block_delta", index: 0, delta: { type: "text_delta", text } },
+      { type: "content_block_stop", index: 0 },
+      { type: "message_delta", delta: { stop_reason: "end_turn", stop_sequence: null }, usage: { output_tokens: 5 } },
+      { type: "message_stop" },
+    ], true);
+  const client = () => new Anthropic({ apiKey: "the key", baseURL: url, maxRetries: 0 });
+
+  it("gives Haiku room for its long answers, and no fallback, which it does not have", async () => {
+    answers = [said("Done."), said("{}"), said("{}")];
+    const chat = new AnthropicAgentModel({ client: client(), model: "claude-haiku-5-5" }).open("Be good.", TOOLS);
+    assert.ok(chat.atMost("Look.")! > 0.032 && chat.atMost("Look.")! < 0.04);
+    await chat.send("Look.");
+    const fixed = new AnthropicModel({ client: client(), extractModel: "claude-haiku-5-5" });
+    const request = { task: "extract", system: "S", context: "C", prompt: "P", schema: {} } as const;
+    assert.ok(fixed.atMost(request)! < fixed.atMost({ ...request, task: "judge" })! / 5);
+    await fixed.complete(request);
+    await fixed.complete({ ...request, task: "judge", repeats: true });
+    assert.deepEqual(asked.map(({ body, headers }) => [body.max_tokens, body.fallbacks, /fallback/.test(String(headers["anthropic-beta"]))]), [[64_000, undefined, false], [64_000, undefined, false], [32_000, "default", true]]);
+    // A context is cached only where another request begins with it too.
+    assert.deepEqual(asked.slice(1).map(({ body }) => (body.messages[0]!.content as JsonObject[])[0]), [{ type: "text", text: "C" }, { type: "text", text: "C", cache_control: { type: "ephemeral" } }]);
   });
 });
 

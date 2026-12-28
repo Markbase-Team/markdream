@@ -32,7 +32,8 @@ export class AnthropicAgentModel extends AiAgentModel {
       providerOptions: {
         anthropic: {
           ...CACHED.anthropic,
-          fallbacks: "default",
+          // There is none for Haiku.
+          ...(!model.startsWith("claude-haiku") && { fallbacks: "default" }),
           // Shown, so that a long thought still sends something: see AnthropicModel.
           thinking: { type: "adaptive", display: "summarized" },
           effort: "medium",

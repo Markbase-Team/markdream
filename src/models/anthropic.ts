@@ -1,7 +1,7 @@
 import Anthropic from "@anthropic-ai/sdk";
 import type { Model, ModelRequest } from "../ports.ts";
 import type { Json } from "../types.ts";
-import { mostOf, type Price } from "./prices.ts";
+import { maxOutputOf, mostOf, type Price } from "./prices.ts";
 
 export interface AnthropicModelOptions {
   /** Defaults to the SDK's own credential lookup: ANTHROPIC_API_KEY, or an `ant auth login` profile. */
@@ -40,8 +40,8 @@ export const EFFORT = { extract: "low", judge: "high" } as const;
 
 /**
  * Claude through the Messages API. The answer is held to the request's JSON
- * schema with structured outputs, the document context is cached so several
- * calls about one document pay for it once, and a request a safety
+ * schema with structured outputs, a context that several calls begin with is
+ * cached so they pay for it once, and a request a safety
  * classifier declines falls back to another model on the server.
  */
 export class AnthropicModel implements Model {
@@ -59,21 +59,23 @@ export class AnthropicModel implements Model {
   }
 
   atMost(request: ModelRequest): number | null {
-    return mostOf(this.models[request.task], request, MAX_OUTPUT);
+    const model = this.models[request.task];
+    return mostOf(model, request, maxOutputOf(model, MAX_OUTPUT));
   }
 
   async complete(request: ModelRequest): Promise<Json> {
     const content: Anthropic.Beta.BetaTextBlockParam[] = [];
-    if (request.context) content.push({ type: "text", text: request.context, cache_control: { type: "ephemeral" } });
+    if (request.context) content.push({ type: "text", text: request.context, ...(request.repeats && { cache_control: { type: "ephemeral" } }) });
     content.push({ type: "text", text: request.prompt });
 
+    const model = this.models[request.task];
     const started = performance.now();
     // Streamed: the SDK refuses a call this long without it.
     const response = await this.client.beta.messages.stream({
-      model: this.models[request.task],
-      max_tokens: MAX_OUTPUT,
-      betas: ["server-side-fallback-2026-07-01"],
-      fallbacks: "default",
+      model,
+      max_tokens: maxOutputOf(model, MAX_OUTPUT),
+      // There is none for Haiku.
+      ...(!model.startsWith("claude-haiku") && { betas: ["server-side-fallback-2026-07-01"], fallbacks: "default" }),
       // Summaries stream while the model thinks. With thinking hidden, a long call
       // can send nothing for over five minutes and Node's fetch drops the body.
       thinking: { type: "adaptive", display: "summarized" },

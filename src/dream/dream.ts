@@ -530,7 +530,7 @@ export class Dream {
       const batch = targets.slice(i, i + this.pagesPerCall);
       await this.holding(batch, async () => {
         const current = batch.map((slug) => pages.get(slug) ?? blank(fresh.get(slug)!, run.today));
-        const answer = await this.model.complete(writeRequest(shown, changeOf(a.before, a.text), current, run.today));
+        const answer = await this.model.complete(writeRequest(shown, changeOf(a.before, a.text), current, run.today, targets.length > this.pagesPerCall));
         for (const w of parseEdits(answer, batch)) {
           const page = current.find((p) => p.slug === w.slug)!;
           const applied = applyEdits(page.body, w.edits, run.today, w.summary);

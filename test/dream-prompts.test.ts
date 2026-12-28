@@ -98,7 +98,7 @@ describe("dream prompts", () => {
   it("shows the model the document with the id to cite it by", () => {
     const doc = { id: "a.md", title: "A", text: "body" };
     assert.equal(routeRequest("(no pages yet)", doc).prompt, 'Document "A", cite it as [A](a.md)\n\nbody');
-    const write = writeRequest(doc, "It is new: read in full for the first time.", [page(), page({ slug: "n", description: "d", body: "x" })], "2026-12-17");
+    const write = writeRequest(doc, "It is new: read in full for the first time.", [page(), page({ slug: "n", description: "d", body: "x" })], "2026-12-17", false);
     assert.match(write.prompt, /=== Page s ===\ntitle: T\ndescription: \(none yet\)\n\n\(empty: a new page\)\n\n=== Page n ===\ntitle: T\ndescription: d\n\nx$/);
     assert.match(mergeRequest(page({ slug: "a" }), page({ slug: "b" })).prompt, /Return the merged page under the slug a\.$/);
   });
