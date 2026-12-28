@@ -418,6 +418,32 @@ describe("the agent", () => {
     assert.deepEqual([nothing.result.endedBy, nothing.result.done, nothing.cost], ["limit", [], 0]);
   });
 
+  it("says of what is open when one document replaced the other, and writes a reason without escaped quotes", async () => {
+    doc("d1", "Seats: 5.");
+    doc("d2", "Seats: 9.");
+    const about = (newer: "this" | "other" | null) => [{ id: "f1", reason: "Seats.", quote: "Seats: 5.", other: { id: "d2", quote: "Seats: 9." }, newer }];
+    t.keeper.findings.set("d1", about("other"));
+    t.keeper.findings.set("d2", about("this"));
+    agent.scripts = [[
+      () => [["read", { id: "d1" }], ["read", { id: "d2" }]],
+      ({ answers }) => {
+        assert.match(answers[0]!.text, /Open disagreement f1: Seats\. One replaced the other, so this is no open question: the other one holds now, and this document is out of date\. Here:/);
+        assert.match(answers[1]!.text, /no open question: this document holds now, and the other one is out of date\. Here:/);
+        return [["report", { a: "d1", b: "d2", verdict: "conflicts", a_quote: "Seats: 5.", b_quote: "Seats: 9.", reason: 'In \\"D1\\" it is 5.' }], ["done", { document: "d1" }], ["done", { document: "d2" }]];
+      },
+    ]];
+    assert.equal((await run()).result.findings[0]!.reason, 'In "D1" it is 5.');
+    t.keeper.findings.set("d1", about(null));
+    agent.scripts = [[
+      () => [["read", { id: "d1" }], ["read", { id: "d2" }]],
+      ({ answers }) => {
+        assert.match(answers[0]!.text, /Open disagreement f1: Seats\. Here:/);
+        return [["done", { document: "d1" }], ["done", { document: "d2" }]];
+      },
+    ]];
+    await run();
+  });
+
   it("does not begin a few documents that will not fit in what is left", async () => {
     for (let i = 0; i < 17; i++) doc(`d${i}`, `x${i}`);
     agent.tokens = 100_000;

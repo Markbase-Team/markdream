@@ -141,7 +141,7 @@ An agent also asks these:
 | `POST {url}/search {query, kind?, limit}` | `{files}`, closest first |
 | `GET {url}/files/:id/history?before=` | `{events, older?}`, oldest first: `{kind, at, actor: {name}, fields: {version?, text?, gone?}}` |
 
-`findings` in a document's answer are the disagreements of earlier runs that are still open: `{id, reason, quote, other: {id, quote}}`. The agent says which of them are over.
+`findings` in a document's answer are the disagreements of earlier runs that are still open: `{id, reason, quote, other: {id, quote}, newer?}`. `newer` is `this` or `other` when that document plainly replaced the other one. The agent says which of them are over.
 
 ## Findings
 

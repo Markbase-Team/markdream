@@ -360,7 +360,7 @@ function summaryOf(body: string): string {
 function openFor(f: Finding, id: string): OpenFinding[] {
   const sides = sidesOf(f);
   const [mine, other] = [sides.find((p) => p.id === id), sides.find((p) => p.id !== id)];
-  return mine?.anchor && other?.anchor ? [{ id: f.id, reason: f.reason, quote: mine.anchor.exact, other: { id: other.id, quote: other.anchor.exact } }] : [];
+  return mine?.anchor && other?.anchor ? [{ id: f.id, reason: f.reason, quote: mine.anchor.exact, other: { id: other.id, quote: other.anchor.exact }, newer: f.kind === "outdated" ? (f.evidence.includes(mine) ? "this" : "other") : null }] : [];
 }
 
 /** Where documents disagree, for a person to read and put right. */

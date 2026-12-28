@@ -273,7 +273,8 @@ export function parseCompare(raw: Json, a: CheckDoc, b: CheckDoc): Disagreement[
       found.set(id, {
         id,
         kind: roles[0] === "side" ? "conflict" : "outdated",
-        how: textField(f.reason),
+        // Some models escape the quotes they write inside a field once too often.
+        how: textField(f.reason).replaceAll('\\"', '"'),
         ...(roles[0] === "side" ? {} : dayOf(textField(f.from))),
         sides: [
           { docId: a.id, title: a.title, role: roles[0], anchor: inA, ...(roles[0] === "cause" ? {} : { ...alsoOf(f.a_also, inA, a), ...correctionOf(textField(f.a_correction), textField(f.a_quote), a, b) }) },

@@ -189,6 +189,9 @@ function foundLines(d: Disagreement, today: string): string {
   return [`${d.how} ${verdict}`, ...d.sides.map((s) => `- ${s.docId}${stands[s.role]}: ${JSON.stringify(s.anchor.exact)}`)].join("\n");
 }
 
+/** What is known of an open one: whether one document replaced the other, which leaves nothing open but its correction. */
+const ruledOn = ({ newer }: OpenFinding) => (newer ? ` One replaced the other, so this is no open question: ${newer === "this" ? "this document holds now, and the other one is" : "the other one holds now, and this document is"} out of date.` : "");
+
 export class VaultAgent {
   private readonly o: AgentOptions;
   private readonly today: string;
@@ -503,7 +506,7 @@ export class VaultAgent {
     const notes = [
       `Document "${file.title}", changed ${file.updatedAt.slice(0, 10)}. Cite it as [${file.title.replace(/[[\]]/g, "")}](${linkOf(id)}).`,
       ...(file.acceptedText === undefined ? [] : ["Some of its text is a change nobody has accepted yet. Read it like the rest. A line that rests on such a passage gets a note above it by itself."]),
-      ...open.map((f) => `Open disagreement ${f.id}: ${f.reason} Here: ${JSON.stringify(f.quote)}. In document ${f.other.id}: ${JSON.stringify(f.other.quote)}`),
+      ...open.map((f) => `Open disagreement ${f.id}: ${f.reason}${ruledOn(f)} Here: ${JSON.stringify(f.quote)}. In document ${f.other.id}: ${JSON.stringify(f.other.quote)}`),
     ];
     return `${notes.join("\n")}${partOf(file.text, from)}`;
   }
