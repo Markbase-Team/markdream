@@ -90,13 +90,15 @@ const MAX_TURNS = 300;
 const MAX_FAILED = 3;
 /** Characters of a file that one read gives. */
 const READ_CHARS = 60_000;
+/** And to the judge, who is shown the passages already and pays more for what it reads: a part of a document, from the line it names. */
+const JUDGE_READ_CHARS = 6_000;
 /** Pages named at the start of a conversation. The others are found by searching. */
 const PAGES_NAMED = 200;
 const MOST_FOUND = 20;
 /** Documents named beside a changed one, to compare it with. */
 const CLOSEST = 8;
 /** Characters before and after a passage that the judge is shown. */
-const AROUND = 700;
+const AROUND = 350;
 /** What a model writes for the version when it means the text as it is now. */
 const NO_VERSION = /^(""|''|current|latest|now|none|null|empty)$/i;
 /** Tools that only look. */
@@ -152,7 +154,7 @@ class LimitReached extends Error {}
 const NOT_A_PAGE = "There is no page with this id. You cannot write a document: report what is wrong in it.";
 const slugIn = (path: string) => path.slice(path.lastIndexOf("/") + 1).replace(/\.md$/i, "");
 /** A passage with what is around it: the headings it is under, the first row of its table, and the lines beside it. Null when the text does not have it any more. */
-function around(text: string, quote: string): string | null {
+function around(text: string, quote: string): { line: number; text: string } | null {
   const at = anchorOf(text, quote);
   if (!at) return null;
   const lines = linesOf(text);
@@ -174,7 +176,7 @@ function around(text: string, quote: string): string | null {
     while (isRow(lines[row - 1])) row--;
     if (row < start) above.push(lines[row]!);
   }
-  return [...above, ...(start > 0 ? ["…"] : []), ...lines.slice(start, end + 1), ...(end < lines.length - 1 ? ["…"] : [])].join("\n");
+  return { line: at.line, text: [...above, ...(start > 0 ? ["…"] : []), ...lines.slice(start, end + 1), ...(end < lines.length - 1 ? ["…"] : [])].join("\n") };
 }
 const isRow = (line: string | undefined) => !!line?.trimStart().startsWith("|");
 
@@ -189,6 +191,9 @@ function foundLines(d: Disagreement, today: string): string {
   return [`${d.how} ${verdict}`, ...d.sides.map((s) => `- ${s.docId}${stands[s.role]}: ${JSON.stringify(s.anchor.exact)}`)].join("\n");
 }
 
+/** What is known of an open one: whether one document replaced the other, which leaves nothing open but its correction. */
+const ruledOn = ({ newer }: OpenFinding) => (newer ? ` One replaced the other, so this is no open question: ${newer === "this" ? "this document holds now, and the other one is" : "the other one holds now, and this document is"} out of date.` : "");
+
 export class VaultAgent {
   private readonly o: AgentOptions;
   private readonly today: string;
@@ -201,6 +206,8 @@ export class VaultAgent {
   /** The documents this conversation is about that the model read. */
   private seen = new Set<string>();
   private open = new Set<string>();
+  /** This conversation is the judge's. */
+  private judging = false;
   /** Lines a person wrote on the pages it read. */
   private persons = new Set<string>();
   /** What was spent when the few documents at hand were begun, and the most that any few needed to be left. */
@@ -292,6 +299,7 @@ export class VaultAgent {
     // The judge is shown what it needs of each.
     this.seen = new Set(docs.filter((d) => d.state === "deleted" || part.step === "judge").map((d) => d.id));
     this.open = new Set();
+    this.judging = part.step === "judge";
     this.persons = new Set();
     const left = () => docs.filter((d) => !part.through.includes(d.id));
     let error = "The dream did not finish with it.";
@@ -385,8 +393,8 @@ export class VaultAgent {
     });
     const shown = (sides: Note["sides"]) =>
       sides.map(({ docId, quote, also }) => {
-        const text = around(this.files.get(docId)?.text ?? "", quote);
-        return `In ${docId}: ${JSON.stringify(quote)}${text === null ? "\nThis passage is not in it any more." : `${also.length ? `\nIt says so here too: ${also.map((q) => JSON.stringify(q)).join(", ")}` : ""}\nAround it:\n<<<\n${text}\n>>>`}`;
+        const at = around(this.files.get(docId)?.text ?? "", quote);
+        return `In ${docId}: ${JSON.stringify(quote)}${at === null ? "\nThis passage is not in it any more." : `${also.length ? `\nIt says so here too: ${also.map((q) => JSON.stringify(q)).join(", ")}` : ""}\nAround it, on line ${at.line}:\n<<<\n${at.text}\n>>>`}`;
       }).join("\n");
     const reported = this.work.found.filter((d) => d.sides.every((s) => named.has(s.docId)));
     return [
@@ -503,9 +511,9 @@ export class VaultAgent {
     const notes = [
       `Document "${file.title}", changed ${file.updatedAt.slice(0, 10)}. Cite it as [${file.title.replace(/[[\]]/g, "")}](${linkOf(id)}).`,
       ...(file.acceptedText === undefined ? [] : ["Some of its text is a change nobody has accepted yet. Read it like the rest. A line that rests on such a passage gets a note above it by itself."]),
-      ...open.map((f) => `Open disagreement ${f.id}: ${f.reason} Here: ${JSON.stringify(f.quote)}. In document ${f.other.id}: ${JSON.stringify(f.other.quote)}`),
+      ...open.map((f) => `Open disagreement ${f.id}: ${f.reason}${ruledOn(f)} Here: ${JSON.stringify(f.quote)}. In document ${f.other.id}: ${JSON.stringify(f.other.quote)}`),
     ];
-    return `${notes.join("\n")}${partOf(file.text, from)}`;
+    return `${notes.join("\n")}${partOf(file.text, from, this.judging ? JUDGE_READ_CHARS : READ_CHARS)}`;
   }
 
   private async history(id: string, before: number): Promise<string> {
@@ -704,11 +712,11 @@ const isOpenOn = (n: Note, id: string) => !n.ruled && n.sides.some((s) => s.docI
 const lineOf = (f: FileEntry) => `- ${f.kind} "${f.title}", id ${f.id}, at ${f.path}, changed ${f.updatedAt.slice(0, 10)}. It begins: ${JSON.stringify(cut(f.opens, 160))}`;
 
 /** A part of a text for the model: the lines from `from` on, as many as fit. */
-function partOf(text: string, from: number): string {
+function partOf(text: string, from: number, most = READ_CHARS): string {
   const lines = linesOf(text);
   const start = Math.max(from, 1) - 1;
   let end = start;
-  for (let size = 0; end < lines.length && (end === start || size + lines[end]!.length < READ_CHARS); end++) size += lines[end]!.length + 1;
+  for (let size = 0; end < lines.length && (end === start || size + lines[end]!.length < most); end++) size += lines[end]!.length + 1;
   const where = start === 0 && end >= lines.length ? "" : ` Lines ${start + 1} to ${end} of ${lines.length}.`;
   return `${where}\n\n${lines.slice(start, end).join("\n")}`;
 }

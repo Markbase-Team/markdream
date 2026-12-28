@@ -93,7 +93,7 @@ describe("the agent on a folder", () => {
     await dream([filing(DISAGREE)]);
     await docs.write("team/our pricing.md", `${PRICES}\nCards are fine.\n`);
     await dream([filing()]);
-    assert.match(agent.told[0]![1]!, /Open disagreement \S+: Pricing has a new trial\. Here: "The trial is 14 days\."\. In document faq\.md: "The trial is 30 days\."/);
+    assert.match(agent.told[0]![1]!, /Open disagreement \S+: Pricing has a new trial\. One replaced the other, so this is no open question: this document holds now, and the other one is out of date\. Here: "The trial is 14 days\."\. In document faq\.md: "The trial is 30 days\."/);
     assert.ok(await memory.read("_findings.md"));
     await docs.write("team/our pricing.md", `${PRICES}\nNo cards.\n`);
     let open = "";

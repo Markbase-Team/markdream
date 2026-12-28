@@ -37,6 +37,8 @@ export interface OpenFinding {
   reason: string;
   quote: string;
   other: { id: string; quote: string };
+  /** The document that replaced the other one, when one plainly did: then it is no open question, and only the correction waits for a person. */
+  newer?: "this" | "other" | null;
 }
 
 /** Something that happened to a file. */

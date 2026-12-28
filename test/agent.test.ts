@@ -418,6 +418,32 @@ describe("the agent", () => {
     assert.deepEqual([nothing.result.endedBy, nothing.result.done, nothing.cost], ["limit", [], 0]);
   });
 
+  it("says of what is open when one document replaced the other, and writes a reason without escaped quotes", async () => {
+    doc("d1", "Seats: 5.");
+    doc("d2", "Seats: 9.");
+    const about = (newer: "this" | "other" | null) => [{ id: "f1", reason: "Seats.", quote: "Seats: 5.", other: { id: "d2", quote: "Seats: 9." }, newer }];
+    t.keeper.findings.set("d1", about("other"));
+    t.keeper.findings.set("d2", about("this"));
+    agent.scripts = [[
+      () => [["read", { id: "d1" }], ["read", { id: "d2" }]],
+      ({ answers }) => {
+        assert.match(answers[0]!.text, /Open disagreement f1: Seats\. One replaced the other, so this is no open question: the other one holds now, and this document is out of date\. Here:/);
+        assert.match(answers[1]!.text, /no open question: this document holds now, and the other one is out of date\. Here:/);
+        return [["report", { a: "d1", b: "d2", verdict: "conflicts", a_quote: "Seats: 5.", b_quote: "Seats: 9.", reason: 'In \\"D1\\" it is 5.' }], ["done", { document: "d1" }], ["done", { document: "d2" }]];
+      },
+    ]];
+    assert.equal((await run()).result.findings[0]!.reason, 'In "D1" it is 5.');
+    t.keeper.findings.set("d1", about(null));
+    agent.scripts = [[
+      () => [["read", { id: "d1" }], ["read", { id: "d2" }]],
+      ({ answers }) => {
+        assert.match(answers[0]!.text, /Open disagreement f1: Seats\. Here:/);
+        return [["done", { document: "d1" }], ["done", { document: "d2" }]];
+      },
+    ]];
+    await run();
+  });
+
   it("does not begin a few documents that will not fit in what is left", async () => {
     for (let i = 0; i < 17; i++) doc(`d${i}`, `x${i}`);
     agent.tokens = 100_000;
@@ -526,7 +552,7 @@ describe("the agent", () => {
       assert.doesNotMatch(agent.toldToFind[0]![0]!, /gone|Pages/);
       assert.match(agent.toldToFind[0]![0]!, /Closest to it: nothing/);
       const [asked] = judge.told[0]!;
-      assert.match(asked!, /Note 1: Two numbers of seats\.\nIn d1: "Seats: 5\."\nAround it:\n<<<\nSeats: 5\.\n>>>\nIn d2: "Seats: 9\."/);
+      assert.match(asked!, /Note 1: Two numbers of seats\.\nIn d1: "Seats: 5\."\nAround it, on line \d+:\n<<<\nSeats: 5\.\n>>>\nIn d2: "Seats: 9\."/);
       assert.doesNotMatch(asked!, /Note 2|Other document|Open disagreement|Reported already/);
       assert.match(agent.told[0]![0]!, /What was found to disagree:\n\nNobody chose\. Nothing says which stands\.\n- d1: "Seats: 5\."\n- d2: "Seats: 9\."/);
       assert.match(agent.told[0]![0]!, /Document gone was deleted[^]*No page cites it|No page cites it[^]*Document gone was deleted/);
@@ -558,9 +584,25 @@ describe("the agent", () => {
       judge.scripts = [[() => dones("d1")]];
       await run();
       const [asked] = judge.told[0]!;
-      assert.match(asked!, /In d1: "\| Pro \| 5 \|"\nIt says so here too: "Five seats, that is\."\nAround it:\n<<<\n# Plans\n## Team\n### Seats\n\| Plan \| Seats \|\n…\n\| Pro \| 5 \|\n\n…\n>>>/);
-      assert.match(asked!, /In d2: "Seats: 9\."\nAround it:\n<<<\n…\n\nSeats: 9\.\n\n…\n>>>/);
+      assert.match(asked!, /In d1: "\| Pro \| 5 \|"\nIt says so here too: "Five seats, that is\."\nAround it, on line \d+:\n<<<\n# Plans\n## Team\n### Seats\n\| Plan \| Seats \|\n…\n\| Pro \| 5 \|\n\n…\n>>>/);
+      assert.match(asked!, /In d2: "Seats: 9\."\nAround it, on line \d+:\n<<<\n…\n\nSeats: 9\.\n\n…\n>>>/);
       assert.match(asked!, /Other document "D2", id d2, changed /);
+    });
+
+    it("gives the judge a part of a document at a time, from the line it names", async () => {
+      seats();
+      const long = Array.from({ length: 400 }, (_, i) => `Line ${i + 1} of a long document.`).join("\n");
+      t.keeper.documents.get("d2")!.text = `Seats: 9.\n${long}`;
+      agent.finds = [[...noted]];
+      judge.scripts = [[
+        () => [["read", { id: "d2", from: 200 }]],
+        ({ answers }) => {
+          assert.match(answers[0]!.text, /Lines 200 to \d+ of 401\.\n\nLine 199 of/);
+          assert.ok(answers[0]!.text.length < 6500);
+          return dones("d1", "d2");
+        },
+      ]];
+      assert.equal((await run()).result.failed.length, 0);
     });
 
     it("has the judge settle what is open, and not report again what it reported", async () => {
