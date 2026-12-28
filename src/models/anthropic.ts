@@ -30,6 +30,12 @@ export interface ModelUsage {
 /** The model refused, ran out of room, or answered with something that is not JSON. */
 export class ModelAnswerError extends Error {}
 
+/** Without a key, Anthropic's client answers in words about its own settings. These say what to do. */
+export function sayHowToSignIn(error: unknown): never {
+  if (error instanceof Anthropic.CredentialsError) throw new Error("There is no key for Claude. Set ANTHROPIC_API_KEY, or sign in with `ant auth login`. Or add --claude-code to use the Claude Code on this computer.", { cause: error });
+  throw error;
+}
+
 /** The model for each step, unless a caller picks another. */
 export const DEFAULT_MODEL = "claude-sonnet-5-6";
 
@@ -82,7 +88,7 @@ export class AnthropicModel implements Model {
       system: request.system,
       messages: [{ role: "user", content }],
       output_config: { effort: EFFORT[request.task], format: { type: "json_schema", schema: request.schema } },
-    }).finalMessage();
+    }).finalMessage().catch(sayHowToSignIn);
 
     this.onUsage?.({
       task: request.task,

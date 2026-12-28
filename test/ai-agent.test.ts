@@ -56,6 +56,16 @@ describe("the length of a conversation", () => {
   });
 });
 
+describe("Claude with no key", () => {
+  it("says how to sign in, and sends nothing", async () => {
+    const client = new Anthropic({ apiKey: null, authToken: null, credentials: null, baseURL: url });
+    const request = { task: "judge" as const, system: "s", prompt: "p", schema: { type: "object" } };
+    await assert.rejects(new AnthropicAgentModel({ client }).open("s", TOOLS).send("Look."), /^Error: There is no key for Claude\. Set ANTHROPIC_API_KEY/);
+    await assert.rejects(new AnthropicModel({ client }).complete(request), /^Error: There is no key for Claude\. Set ANTHROPIC_API_KEY/);
+    assert.equal(asked.length, 0);
+  });
+});
+
 describe("the agent on Claude", () => {
   const claude = (stop: string, blocks: readonly [start: JsonObject, delta: JsonObject][] = [], usage: JsonObject = {}): Answer => (response) =>
     stream(response, [
