@@ -24,6 +24,9 @@ const PRICES: { [model: string]: Price } = {
 /** Haiku 5.5 charges a request five times as much when its prompt is longer than this. */
 const HAIKU_LONG = 100_000;
 
+/** Whether what is said so far leaves less than half of the room there is before a request costs more a token. */
+export const isLong = (model: string, tokens: number): boolean => model.startsWith("claude-haiku-5-5") && tokens > HAIKU_LONG / 2;
+
 /** What one request costs in dollars, at the price it comes with or the list price, or null for a model whose price is not known here. */
 export function costOf({ model, price: own, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens }: Omit<ModelUsage, "task" | "ms">): number | null {
   const price = own ?? PRICES[model.replace(/-\d{8}$/, "")];

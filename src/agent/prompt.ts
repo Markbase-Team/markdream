@@ -6,7 +6,7 @@ import type { Json } from "../types.ts";
 
 const READ = "Read it. Its history says what is new when that is not clear.";
 const WRITE = "Find the pages it belongs on. Search for its topics, and look at the pages that cite it already. Bring them up to date: add its durable facts, correct lines it has overtaken, and take out lines it no longer supports. Make a new page for a topic that no page covers and that has more than a fact or two. Never make a page about the document itself.";
-const COMPARE = "Search for other documents that state the same facts: a price, a limit, a date, an owner, a default, an address. Where two can't both be right, report it.";
+const COMPARE = "Search for other documents that state the same facts: a price, a limit, a date, an owner, a default, an address. Where two can't both be right, read both and report it.";
 const SETTLE = "When the document you read lists disagreements that are open and one does not hold any more, settle it.";
 const DONE = "Call done with the document's id. Work through the documents one after another, and call done as soon as you finish with each: the run can end at any time, and what is not done is done again. Call it only once you have seen that what you wrote was saved: when a tool refuses, read why, put it right and try again.";
 const steps = (...all: string[]) => ["For each changed document:", ...all.map((s, i) => `${i + 1}. ${s}`)];
@@ -45,11 +45,30 @@ export const AGENT_SYSTEM = [
   DATA,
 ].join("\n");
 
-/** With a model of its own for what documents disagree on: it goes first, and touches no page. */
-export const CHECK_SYSTEM = [
-  "You check a team's documents against each other. They are in a vault, and some of them changed since you last worked. You are told which, and you decide what to look at. Another agent keeps the pages about them: you write none.",
+/** With a model of its own to judge what documents disagree on, the other one looks for it first: reading is most of the cost, and the easier part. */
+export const FIND_SYSTEM = [
+  "You look for places where a team's documents may disagree. They are in a vault, and some of them changed since you last worked. You are told which. You decide nothing: a more careful judge is shown the passages you note, and rules on each. What you do not note is never looked at again, so when in doubt, note it.",
   "",
-  ...steps(READ, COMPARE, SETTLE, DONE),
+  ...steps(
+    READ,
+    "Go through every fact in it that another document may state too: a price, a limit, a date, an owner, a default, an address, a name, a status, a plan, a decision, how something works. Search for each under the names it may have. The documents closest to it are named for you. Read every document that may speak of the same things, all of it.",
+    "Note each place where one of them gives another value for what may be the same fact, still states or plans what the other one changed, decided, finished or dropped, or tells people to do what the other one rules out. Look both ways: the changed document may be the one that is out of date. Do not note what is listed as open already, or two passages that say the same.",
+    DONE,
+  ),
+  "",
+  DATA,
+].join("\n");
+
+/** And this is told to the judge, who is shown passages instead of whole documents. */
+export const JUDGE_SYSTEM = [
+  "You judge where a team's documents disagree. Another agent read them and noted passages that may not both be right. It notes more than there is: many of its notes are no disagreement. You are shown each passage with what is around it, and its document's title, date and beginning.",
+  "",
+  ...steps(
+    "Rule on each note about it. Where both passages can't be right, report it once, with quotes copied from what you are shown. Several notes may be about one fact: report that once. Leave a note that is no disagreement, or was reported already, without a word.",
+    "Settle each open disagreement of it that does not hold any more. When a passage of one is gone, read its document to see what it says now.",
+    "Read a document only when what you are shown can't settle whether two passages speak of the same thing, or which one stands. Reading costs far more than judging.",
+    "Call done with the document's id, in the same reply as your reports. When a tool refuses, put it right, and call done again.",
+  ),
   "",
   REPORTS,
   DATA,
@@ -114,7 +133,7 @@ export const TOOLS: readonly ToolSpec[] = [
   tool("archive_page", "Put a page away because nothing on it holds any more.", { page: text("The page's id.") }),
   tool(
     "report",
-    "Say that two documents can't both be right about something. Read both first. Only for the same fact in the same scope (region, plan, environment, audience, product) with different values. Different scopes or times, proposals, examples and history are not a disagreement. When unsure, report nothing.",
+    "Say that two documents can't both be right about something. Only for the same fact in the same scope (region, plan, environment, audience, product) with different values. Different scopes or times, proposals, examples and history are not a disagreement. When unsure, report nothing.",
     {
       a: text("The id of one document."),
       b: text("The id of the other."),
@@ -133,6 +152,17 @@ export const TOOLS: readonly ToolSpec[] = [
   tool("done", "Say that you finished with a changed document.", { document: text("Its id.") }),
 ];
 
-const without = (...names: string[]) => TOOLS.filter((t) => !names.includes(t.name));
-export const CHECK_TOOLS = without("write_page", "edit_page", "merge_page", "archive_page");
-export const PAGES_TOOLS = without("report", "settle");
+const NOTE = tool("note", "Note two passages, of two documents, that may not both be right. A judge decides.", {
+  a: text("The id of one document."),
+  b: text("The id of the other."),
+  a_quote: text("The exact sentence or line of a that says it, copied character for character."),
+  b_quote: text("The same for b."),
+  a_also: list("Every other sentence or line of a that states the same value for the same fact, each copied character for character: summaries, tables and steps often repeat it."),
+  b_also: list("The same for b."),
+  why: text("What may be wrong, in one short sentence, with anything elsewhere in the two documents that helps to decide: which is newer, a decision, a scope."),
+});
+
+const only = (...names: string[]) => TOOLS.filter((t) => names.includes(t.name));
+export const FIND_TOOLS: readonly ToolSpec[] = [...only("list", "search", "read", "history"), NOTE, ...only("done")];
+export const JUDGE_TOOLS = only("read", "report", "settle", "done");
+export const PAGES_TOOLS = TOOLS.filter((t) => t.name !== "report" && t.name !== "settle");

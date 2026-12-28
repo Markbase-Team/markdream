@@ -51,6 +51,8 @@ export interface AgentChat {
   atMost(next: string | readonly ToolAnswer[]): number | null;
   /** Say something, or answer every call of the last turn. The model's next calls, or none when it is done. */
   send(next: string | readonly ToolAnswer[]): Promise<ToolCall[]>;
+  /** It has grown so long that a new one costs less. Left out: its length does not matter. */
+  long?(): boolean;
   /** Nothing more is said: let go of what the conversation holds. */
   close(): void;
 }
@@ -58,7 +60,7 @@ export interface AgentChat {
 /** A model that works through a task by itself, with tools. */
 export interface AgentModel {
   open(system: string, tools: readonly ToolSpec[]): AgentChat;
-  /** The model that looks for what documents disagree on, before this one writes the pages. Left out: this one does both. */
+  /** The model that judges what documents disagree on, from the passages this one noted, before this one writes the pages. Left out: this one does all of it, in one conversation. */
   checker?: AgentModel | undefined;
 }
 

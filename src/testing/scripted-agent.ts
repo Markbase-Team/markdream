@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { AGENT_SYSTEM, CHECK_SYSTEM, CHECK_TOOLS, PAGES_SYSTEM, PAGES_TOOLS, TOOLS } from "../agent/prompt.ts";
+import { AGENT_SYSTEM, FIND_SYSTEM, FIND_TOOLS, JUDGE_SYSTEM, JUDGE_TOOLS, PAGES_SYSTEM, PAGES_TOOLS, TOOLS } from "../agent/prompt.ts";
 import type { JsonObject } from "../json.ts";
 import { DEFAULT_MODEL, type ModelUsage } from "../models/anthropic.ts";
 import type { AgentModel, ToolAnswer, ToolCall } from "../ports.ts";
@@ -15,26 +15,33 @@ export class ScriptedAgent implements AgentModel {
   scripts: Turn[][] = [];
   /** Everything it was told, a conversation at a time. */
   told: string[][] = [];
+  /** The same, for the conversations that look for disagreements for a checker. */
+  finds: Turn[][] = [];
+  toldToFind: string[][] = [];
+  /** Its conversations are too long from the first answer on. */
+  isLong = false;
   closed = 0;
   /** Dollars a request may cost at most, and what it does cost: tokens of output at the default model's price. */
   most: number | null = 0.01;
   tokens = 1000;
   model = DEFAULT_MODEL;
   onUsage: (usage: ModelUsage) => void = () => {};
-  /** Another, that looks for disagreements before this one writes pages. */
+  /** Another, that judges what this one notes, before this one writes pages. */
   checker?: ScriptedAgent;
   /** It is such a checker. */
   checks = false;
 
   open(system: string, tools: readonly { name: string }[]) {
     const alone = !this.checker && !this.checks;
-    assert.equal(system, alone ? AGENT_SYSTEM : this.checks ? CHECK_SYSTEM : PAGES_SYSTEM);
-    assert.deepEqual(tools, alone ? TOOLS : this.checks ? CHECK_TOOLS : PAGES_TOOLS);
-    const script = this.scripts.shift();
+    const finding = !!this.checker && system === FIND_SYSTEM;
+    assert.equal(system, alone ? AGENT_SYSTEM : this.checks ? JUDGE_SYSTEM : finding ? FIND_SYSTEM : PAGES_SYSTEM);
+    assert.deepEqual(tools, alone ? TOOLS : this.checks ? JUDGE_TOOLS : finding ? FIND_TOOLS : PAGES_TOOLS);
+    const script = (finding ? this.finds : this.scripts).shift();
     const told: string[] = [];
-    this.told.push(told);
+    (finding ? this.toldToFind : this.told).push(told);
     let turn = 0;
     return {
+      long: () => this.isLong,
       close: () => void this.closed++,
       atMost: () => this.most,
       send: async (next: string | readonly ToolAnswer[]): Promise<ToolCall[]> => {
@@ -59,6 +66,6 @@ export const idsIn = (text: string) => [...text.matchAll(/^Document (?:"[^"]*", 
 
 /** Every field of a tool, empty. */
 function blank(name: string): JsonObject {
-  const fields = TOOLS.find((t) => t.name === name)?.input.properties as { [name: string]: { type: string; enum?: string[] } } | undefined;
+  const fields = [...TOOLS, ...FIND_TOOLS].find((t) => t.name === name)?.input.properties as { [name: string]: { type: string; enum?: string[] } } | undefined;
   return Object.fromEntries(Object.entries(fields ?? {}).map(([k, f]) => [k, f.enum ? f.enum[0]! : f.type === "integer" ? 0 : f.type === "array" ? [] : ""]));
 }

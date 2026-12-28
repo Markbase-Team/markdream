@@ -20,8 +20,8 @@ export function modelMaker(claudeCode: boolean, settings: ModelSettings): MakeMo
 /**
  * The agent's model: Claude at work with tools, through the same two, or
  * another model behind an address of its own. MARKDREAM_AGENT_CHECK_MODEL is a
- * Claude model that looks for what documents disagree on, and leaves the pages
- * to the first.
+ * Claude model that judges what documents disagree on: the first reads them,
+ * notes what may disagree, and writes the pages.
  */
 export function agentMaker(claudeCode: boolean, settings: ModelSettings): MakeAgent {
   const { MARKDREAM_AGENT_CHECK_MODEL: checkModel, MARKDREAM_AGENT_MODEL: model, MARKDREAM_AGENT_URL: url, MARKDREAM_AGENT_KEY: key, MARKDREAM_AGENT_PRICE: price } = settings;

@@ -57,7 +57,7 @@ Options for dream
 The model is Claude. Sign in with \`ant auth login\` or set ANTHROPIC_API_KEY. Or add
 --claude-code to use the Claude Code on this computer, as it is signed in.
 MARKDREAM_AGENT_MODEL picks another model for the agent, MARKDREAM_AGENT_CHECK_MODEL one of its own
-for what documents disagree on, and MARKDREAM_EXTRACT_MODEL and MARKDREAM_JUDGE_MODEL for dream and check. MARKDREAM_AGENT_URL has the agent use another company's model,
+to judge what documents disagree on, and MARKDREAM_EXTRACT_MODEL and MARKDREAM_JUDGE_MODEL for dream and check. MARKDREAM_AGENT_URL has the agent use another company's model,
 or one on this computer: the address of an API like OpenAI's, with MARKDREAM_AGENT_KEY and
 MARKDREAM_AGENT_PRICE, the dollars for a million tokens in and out, such as 0.6,2.2.`;
 
