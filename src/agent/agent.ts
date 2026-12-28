@@ -343,6 +343,8 @@ export class VaultAgent {
       this.drop(id, null);
     }
     const went = new Map<string, LeadsTo>(this.changedPages().flatMap((p) => (p.status === "live" ? [] : [[p.slug, p.into ? { slug: p.into.slug } : null]])));
+    // One a person deleted is gone too.
+    for (const p of this.pages.values()) if (p.deleted && !went.has(slugIn(p.path))) went.set(slugIn(p.path), null);
     for (const [slug, doc] of Object.entries(this.work.toDocument)) went.set(slug, doc);
     for (const p of this.livePages()) went.delete(p.slug);
     const leads = (slug: string) => went.get(slug);

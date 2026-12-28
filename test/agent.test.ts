@@ -567,8 +567,10 @@ describe("the agent", () => {
         .set("p3", { title: "Two", text: `${cited(1)}${TOO}\nSee [[one]] and [[one|the seats]]. [D1](d1): "Seats: 5."\n\nSee also: [[one]]` })
         .set("p4", { title: "Lost", text: cited(1, "d9") })
         .set("p5", { title: "Put", text: cited(1, "d2") })
-        .set("p6", { title: "Away", text: cited(1, "d9") });
-      startOf("## Where to look\n- Seats: [[one]]\n- Put: [[put]]\n- Away: [[away]]\n- Old: [D7](d7)");
+        .set("p6", { title: "Away", text: cited(1, "d9") })
+        .set("p7", { title: "Binned", text: "x" });
+      t.keeper.trashed.add("p7");
+      startOf("## Where to look\n- Binned: [[binned]]\n- Seats: [[one]]\n- Put: [[put]]\n- Away: [[away]]\n- Old: [D7](d7)");
       agent.tidies = [[() => [["archive_page", { page: "p5" }], ["archive_page", { page: "p6" }]], () => new ModelAnswerError("Busy.")]];
       const r = await run();
       assert.deepEqual(r.result.pages.filter((p) => p.status !== "live").map((p) => p.id).sort(), ["p1", "p5", "p6"]);
