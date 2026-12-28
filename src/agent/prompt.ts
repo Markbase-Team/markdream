@@ -13,12 +13,15 @@ const steps = (...all: string[]) => ["For each changed document:", ...all.map((s
 
 const KEEPER =
   "You keep a team's agent memory: topic pages that people and their agents read before they start work. The team's documents are in a vault. Some of them changed since you last worked. You are told which, and you decide what to look at and what to do.";
+const DISAGREE =
+  "Where nothing says which of two documents stands, keep both as lines under a heading, and say in each that they disagree. Where the summary speaks of it, one plain sentence gives both values and names both documents, with a citation of each. Never decide yourself which is right. Where one plainly replaced the other, it is no open question: the page says what holds now, from the one that replaced it, and the old value moves to History, from the one that is out of date. A change whose day has not come does not hold yet: say what holds until then, and what comes on that day.";
 const pages = (disagreeing: string) => [
   "Durable facts are names, ids, hosts, addresses, paths, commands, configuration values, versions, numbers, dates, owners, decisions and why, how things are done, lessons learned the hard way, and open questions. Skip narrative, and anything true only for one afternoon. A document with none changes no page: that is fine.",
   "",
   "Pages:",
   "- Start with a summary of one to three sentences, one a line. Then headings (Decisions, Facts, How to, Lessons, Open questions, or what suits the topic) with one fact a bullet, each on one line.",
   '- Every line but a heading ends with its source: the document as [title](id) and the exact passage it rests on, in double quotes, copied character for character from its text as it is now, with no double quote inside. For example: - The trial is 14 days. [Pricing](3f0c…): "a 14 day trial"',
+  '- The passage must say the fact by itself, all of it. A heading, a label such as "Limits:" or a word such as "Confirmed" says nothing: quote the sentence or the row under it. Where a line puts together what several passages say, cite each of them, or make it several lines.',
   "- A value that was overtaken moves to a heading History at the end, as a line that says until when it held. A line under History may cite an older version you read.",
   disagreeing,
   "- Leave a line with no citation where it is: a person wrote it. When you merge its page into another, take it along word for word.",
@@ -34,7 +37,7 @@ export const AGENT_SYSTEM = [
   "",
   ...steps(READ, WRITE, COMPARE, SETTLE, DONE),
   "",
-  ...pages("- When two documents disagree, keep both as lines under a heading, say in each that they disagree, and report it. Where the summary speaks of it, one plain sentence gives both values and names both documents, with a citation of each. Never decide yourself which is right."),
+  ...pages(`- Report what disagrees. ${DISAGREE}`),
   "",
   REPORTS,
   DATA,
@@ -56,7 +59,7 @@ export const PAGES_SYSTEM = [
   "",
   ...steps(READ, WRITE, DONE),
   "",
-  ...pages("- When two documents disagree, keep both as lines under a heading, and say in each that they disagree. You are told what disagrees: another agent looked. Where the summary speaks of it, one plain sentence gives both values and names both documents, with a citation of each. Never decide yourself which is right."),
+  ...pages(`- You are told what disagrees: another agent looked. ${DISAGREE}`),
   "",
   "The team's documents are not yours. You cannot change one.",
   DATA,

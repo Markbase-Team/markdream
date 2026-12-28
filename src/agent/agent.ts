@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { oneCorrectionEach, parseCompare, withAcceptance, type CheckDoc } from "../check/prompts.ts";
+import { isUpcoming, oneCorrectionEach, parseCompare, withAcceptance, type CheckDoc } from "../check/prompts.ts";
 import { isUnaccepted, looseAnchorOf } from "../anchor.ts";
 import { citationsOf, linkOf, markPage } from "../dream/page.ts";
 import { slugOf } from "../dream/prompts.ts";
@@ -132,6 +132,14 @@ const slugIn = (path: string) => path.slice(path.lastIndexOf("/") + 1).replace(/
 const cut = (text: string, most: number) => (text.length > most ? `${text.slice(0, most)}…` : text);
 const some = (lines: readonly string[], most: number) => [...lines.slice(0, most).map((l) => `- ${cut(l, 400)}`), ...(lines.length > most ? [`- and ${lines.length - most} more`] : [])].join("\n");
 
+/** What the checker found, for the one that writes the pages: what is open, and what is only out of date. */
+function foundLines(d: Disagreement, today: string): string {
+  const comes = isUpcoming(d, today);
+  const stands = { side: "", outdated: comes ? `, holds until ${d.from}` : ", out of date", cause: comes ? `, holds from ${d.from}` : ", holds now" };
+  const verdict = d.kind === "conflict" ? "Nothing says which stands." : comes ? "A change that is still to come." : "One replaced the other, so this is no open question.";
+  return [`${d.how} ${verdict}`, ...d.sides.map((s) => `- ${s.docId}${stands[s.role]}: ${JSON.stringify(s.anchor.exact)}`)].join("\n");
+}
+
 export class VaultAgent {
   private readonly o: AgentOptions;
   private readonly today: string;
@@ -258,7 +266,7 @@ export class VaultAgent {
       changed.push(d.state === "deleted" ? `Document ${d.id} was deleted. What pages say from it is in no document any more, so it moves to History or goes.\n${cited}` : `${about(d)}\n${cited}`);
     }
     const disagree = this.o.model.checker ? this.work.found.filter((f) => f.sides.some((s) => docs.some((d) => d.id === s.docId))) : [];
-    const found = disagree.length ? `\n\nWhat was found to disagree:\n\n${disagree.map((f) => `${f.how}\n${f.sides.map((s) => `- ${s.docId}: ${JSON.stringify(s.anchor.exact)}`).join("\n")}`).join("\n\n")}` : "";
+    const found = disagree.length ? `\n\nWhat was found to disagree:\n\n${disagree.map((d) => foundLines(d, this.today)).join("\n\n")}` : "";
     return `Today is ${this.today}.\n\nPages (name | title | id):\n${outline}\n\nDocuments that changed:\n\n${changed.join("\n\n")}${found}`;
   }
 

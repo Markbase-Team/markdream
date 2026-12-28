@@ -91,6 +91,7 @@ describe("the agent", () => {
     const attempts: [string, RegExp][] = [
       ["The trial is 14 days.", /no citation/],
       ['It is 30 days. [D1](d1): "30 days"', /"30 days" is not in document d1/],
+      ['The trial is 14 days. [D1](d1): "Trials:"', /only leads to what comes after it/],
       ['It is 14 days. [X](d9): "14 days"', /There is no document d9/],
       // One of the dream's own pages is no source.
       ['Ask Sam. [Notes](p1): "Ask Sam."', /There is no document p1/],
@@ -471,7 +472,7 @@ describe("the agent", () => {
       }]];
       agent.scripts = [[
         ({ text }) => {
-          assert.match(text, /What was found to disagree:\n\nTwo numbers of seats\.\n- d1: "Seats: 5\."\n- d2: "Seats: 9\."/);
+          assert.match(text, /What was found to disagree:\n\nTwo numbers of seats\. Nothing says which stands\.\n- d1: "Seats: 5\."\n- d2: "Seats: 9\."/);
           assert.match(text, /Document gone was deleted/);
           return [["read", { id: "d1" }], ["read", { id: "d2" }], clash];
         },
@@ -482,6 +483,23 @@ describe("the agent", () => {
       assert.doesNotMatch(checker.told[0]![0]!, /gone|Pages/);
       assert.match(agent.told[0]![0]!, /No page cites it/);
       assert.deepEqual([[...r.result.done].sort(), r.result.failed, r.result.findings.length, r.result.endedBy], [["d1", "d2", "gone"], [], 1, null]);
+    });
+
+    const told = async (from: string) => {
+      doc("d1", "Seats: 5.");
+      doc("d2", "Seats: 9.");
+      checker.scripts = [[() => [["read", { id: "d1" }], ["read", { id: "d2" }], ["report", { a: "d1", b: "d2", verdict: "a_outdated", a_quote: "Seats: 5.", b_quote: "Seats: 9.", reason: "Raised.", from }]], () => ["d1", "d2"].map((document): Ask => ["done", { document }])]];
+      both();
+      await run();
+      return agent.told[0]![0]!;
+    };
+
+    it("does not call it open when one document replaced the other", async () => {
+      assert.match(await told(""), /Raised\. One replaced the other, so this is no open question\.\n- d1, out of date: "Seats: 5\."\n- d2, holds now: "Seats: 9\."/);
+    });
+
+    it("says from which day a change that is still to come holds", async () => {
+      assert.match(await told("2999-01-01"), /Raised\. A change that is still to come\.\n- d1, holds until 2999-01-01: "Seats: 5\."\n- d2, holds from 2999-01-01: "Seats: 9\."/);
     });
 
     it("writes nothing from a document that could not be checked, and does not check one twice", async () => {

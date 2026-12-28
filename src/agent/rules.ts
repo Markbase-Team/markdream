@@ -20,6 +20,9 @@ const WAITING = /^\s*(?:[-*]\s)?\s*Not accepted yet: the (?:(?:line|\d+ lines) b
 /** A page's text without the notes code adds to it, which are made anew on every change. */
 export const withoutNotes = (body: string) => linesOf(body).filter((l) => !WAITING.test(l)).join("\n");
 
+/** Only leads to what comes after it ("Limits:"), so it says no fact a line could rest on. */
+const isLabel = (quote: string) => /[:：][\s*_]*$/.test(quote);
+
 const says = (text: string | null, c: Citation) => text !== null && anchorOf(text, c.quote) !== null;
 
 /** Why a line keeps a page from being saved: for the model, and in a few words with nothing of a document, for a log. */
@@ -43,6 +46,10 @@ export function problemsOf(next: string, was: string, persons: ReadonlySet<strin
     }
     for (const c of cites) {
       const { now, before: old } = textsOf(c.docId);
+      if (isLabel(c.quote)) {
+        problems.push({ why: "quote is only a label", text: `"${c.quote}" only leads to what comes after it. Quote the passage that says the fact: ${key}` });
+        continue;
+      }
       if (says(now, c)) continue;
       if (old.some((t) => says(t, c))) {
         if (current.has(key)) problems.push({ why: "quote only in an older version", text: `${c.docId} does not say "${c.quote}" any more, so only a line under History may cite it: ${key}` });
