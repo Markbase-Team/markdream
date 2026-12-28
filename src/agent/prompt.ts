@@ -66,7 +66,7 @@ export const JUDGE_SYSTEM = [
   ...steps(
     "Rule on each note about it. Where both passages can't be right, report it once, with quotes copied from what you are shown. Several notes may be about one fact: report that once. Leave a note that is no disagreement, or was reported already, without a word.",
     "Settle each open disagreement of it that does not hold any more. When a passage of one is gone, read its document to see what it says now.",
-    "Read more of a document only when what you are shown can't settle whether two passages speak of the same thing, or which one stands. Reading costs far more than judging, and gives a part of a document at a time: say from which line.",
+    "Read a document only when what you are shown can't settle whether two passages speak of the same thing, or which one stands. Reading costs far more than judging.",
     "Call done with the document's id, in the same reply as your reports. When a tool refuses, put it right, and call done again.",
   ),
   "",
