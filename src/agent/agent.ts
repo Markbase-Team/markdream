@@ -6,7 +6,7 @@ import { slugOf } from "../dream/prompts.ts";
 import { findingOf, replacedFinding, type Replaced } from "../findings.ts";
 import type { JsonObject } from "../json.ts";
 import { idOf, linesOf } from "../markdown.ts";
-import { inPool, StoppedError } from "../pool.ts";
+import { inPool, Saver, StoppedError } from "../pool.ts";
 import type { AgentChat, AgentModel, MemoryDir, ToolAnswer, ToolCall, ToolSpec } from "../ports.ts";
 import { ModelAnswerError } from "../models/anthropic.ts";
 import { schemaProblem } from "../schema.ts";
@@ -90,6 +90,10 @@ export const WORK_FILE = "agent.json";
 const AT_ONCE = 8;
 /** Of those, the ones the model reads in one conversation when a judge comes between. What it reads fills it, and a long one costs more a token. */
 const READ_AT_ONCE = 4;
+/** Conversations that read and compare at the same time. They write no page, so none waits for what another one wrote. */
+const SIDE_BY_SIDE = 4;
+/** The most groups of changed documents that are compared before the first of them is judged and written up. */
+const GROUPS = 4;
 /** Times the model may answer in one conversation. Some ask for one thing at a time. */
 const MAX_TURNS = 300;
 /** Conversations in a row that may fail before the run is ended: the model is not there. */
@@ -236,9 +240,9 @@ export class VaultAgent {
   private open = new Set<string>();
   /** Lines a person wrote on the pages it read. */
   private persons = new Set<string>();
-  /** What was spent when the few documents at hand were begun, and the most that any few needed to be left. */
-  private began = 0;
-  private needed = 0;
+  /** Shared by all conversations: what was spent when the groups at hand were begun, and how many they are; the most that one group needed to be left; and what the answers now on their way may cost. */
+  private readonly budget = { began: 0, groups: 1, needed: 0, held: 0 };
+  private readonly saver = new Saver();
   /** It looks at the pages together: what is in a document may go from them. */
   private tidying = false;
 
@@ -253,6 +257,7 @@ export class VaultAgent {
     this.pages = new Map((await this.o.source.pages()).map((p) => [p.id, p]));
     const past = new Set([...this.work.done, ...this.work.failed.map((f) => f.id)]);
     const through = () => this.work.done.length + this.work.failed.length;
+    const { model } = this.o;
     let total = past.size;
     let failures = 0;
     let endedBy: EndedBy = null;
@@ -263,18 +268,19 @@ export class VaultAgent {
       // A page a person edited is as they want it. What a document said that may not be read any more, whoever keeps the pages takes off them.
       this.work.done.push(...left.filter((f) => f.kind === "page" || f.state === "refused").map((f) => f.id));
       await this.keep();
-      for (let i = 0; i < docs.length && !endedBy; i += AT_ONCE) {
-        if (this.o.stopping?.()) throw new StoppedError("The agent was stopped between two documents.");
-        // What is cut off partway is paid for again by the next run, so a few that will not fit are left to it.
-        this.began = this.o.spent();
-        if (this.began + this.needed > this.o.limit) {
-          endedBy = "limit";
-          break;
+      for (let i = 0, groups: number; i < docs.length && !endedBy; i += groups * AT_ONCE) {
+        // What is cut off partway is paid for again by the next run, so groups that will not fit are left to it.
+        groups = this.groupsThatFit();
+        const wave = docs.slice(i, i + groups * AT_ONCE);
+        if (groups > 0 && model.checker) endedBy = await this.compare(wave);
+        if (groups === 0) endedBy = "limit";
+        for (let j = 0; j < wave.length && !endedBy; j += AT_ONCE) {
+          if (this.o.stopping?.()) throw new StoppedError("The agent was stopped between two documents.");
+          this.o.onProgress?.(through(), total);
+          const end = await this.workOn(wave.slice(j, j + AT_ONCE));
+          failures = end === "model" ? failures + 1 : 0;
+          if (end === "limit" || failures === MAX_FAILED) endedBy = end;
         }
-        this.o.onProgress?.(through(), total);
-        const end = await this.workOn(docs.slice(i, i + AT_ONCE));
-        failures = end === "model" ? failures + 1 : 0;
-        if (end === "limit" || failures === MAX_FAILED) endedBy = end;
       }
       this.o.onProgress?.(through(), total);
       if (endedBy) break;
@@ -391,18 +397,56 @@ export class VaultAgent {
     return `Saved.${left.length ? ` These pages are not named, and are added at the end: ${left.join(", ")}.` : ""}`;
   }
 
+  /** How many groups the money that is left is enough for. The first goes alone, and tells what one costs. */
+  private groupsThatFit(): number {
+    const { budget } = this;
+    budget.began = this.o.spent();
+    budget.groups = budget.needed === 0 ? 1 : Math.min(GROUPS, Math.max(0, Math.floor((this.o.limit - budget.began) / budget.needed)));
+    return budget.groups;
+  }
+
+  /**
+   * Read changed documents and compare each with the whole vault, a few
+   * conversations at the same time. All of them have ended when this does,
+   * so nothing is written once the run was stopped.
+   */
+  private async compare(docs: readonly ChangedDoc[]): Promise<EndedBy> {
+    if (this.o.stopping?.()) throw new StoppedError("The agent was stopped between two documents.");
+    const compared = (this.work.compared ??= []);
+    const checked = (this.work.checked ??= []);
+    this.work.notes ??= [];
+    // Of a deleted document nothing is left to compare.
+    const left = docs.filter((d) => d.state === "changed" && !compared.includes(d.id) && !checked.includes(d.id));
+    const few = Array.from({ length: Math.ceil(left.length / READ_AT_ONCE) }, (_, i) => left.slice(i * READ_AT_ONCE, (i + 1) * READ_AT_ONCE));
+    const errors: Error[] = [];
+    let end: EndedBy = null;
+    await inPool(few, SIDE_BY_SIDE, async (part) => {
+      try {
+        const ended = await this.aside().converse(part, { model: this.o.model, system: FIND_SYSTEM, tools: FIND_TOOLS, through: compared, step: "find" });
+        if (ended === "limit") end = ended;
+      } catch (e) {
+        errors.push(e as Error);
+      }
+    }, () => errors.length > 0 || end !== null);
+    if (errors[0]) throw errors[0];
+    return end;
+  }
+
+  /** This agent for a conversation beside others: what it has done and may spend is shared, and what it has read is its own. */
+  private aside(): VaultAgent {
+    const one = Object.create(this) as VaultAgent;
+    one.forget();
+    return one;
+  }
+
   /** Check a few changed documents, and bring the pages up to date with them: in one conversation, or in two when each has a model. */
   private async workOn(docs: readonly ChangedDoc[]): Promise<EndedBy> {
     const { model } = this.o;
     const { done } = this.work;
     if (!model.checker) return this.converse(docs, { model, system: AGENT_SYSTEM, tools: TOOLS, through: done, step: "both" });
-    const compared = (this.work.compared ??= []);
-    const notes = (this.work.notes ??= []);
-    const checked = (this.work.checked ??= []);
-    // Of a deleted document nothing is left to compare.
+    const [compared, notes, checked] = [this.work.compared!, this.work.notes!, this.work.checked!];
     const changed = docs.filter((d) => d.state === "changed");
-    let end = await this.fewAtATime(changed.filter((d) => !compared.includes(d.id) && !checked.includes(d.id)), { model, system: FIND_SYSTEM, tools: FIND_TOOLS, through: compared, step: "find" });
-    if (end === "limit") return end;
+    let end: EndedBy = this.work.failed.some((f) => changed.some((d) => d.id === f.id)) ? "model" : null;
     const toJudge: ChangedDoc[] = [];
     this.files = new Map();
     for (const d of changed) {
@@ -482,9 +526,16 @@ export class VaultAgent {
   private async say(chat: AgentChat, next: string | ToolAnswer[]): Promise<ToolCall[]> {
     const most = chat.atMost(next);
     if (most === null) throw new AgentError("What this model costs is not known here, so its spending cannot be limited.");
-    if (this.o.spent() + most > this.o.limit) throw new LimitReached();
-    this.needed = Math.max(this.needed, this.o.spent() + most - this.began);
-    return chat.send(next);
+    const { budget } = this;
+    // The answers that others wait for are not paid yet.
+    if (this.o.spent() + budget.held + most > this.o.limit) throw new LimitReached();
+    budget.needed = Math.max(budget.needed, (this.o.spent() - budget.began) / budget.groups + most);
+    budget.held += most;
+    try {
+      return await chat.send(next);
+    } finally {
+      budget.held -= most;
+    }
   }
 
   /** What a conversation begins with: the pages there are, and the documents to work through with the pages that cite them. */
@@ -842,7 +893,7 @@ export class VaultAgent {
 
   // What the vault has, with what this run wrote over it.
 
-  private keep = () => this.o.files.write(WORK_FILE, JSON.stringify(this.work));
+  private keep = () => this.saver.save(() => this.o.files.write(WORK_FILE, JSON.stringify(this.work)));
 
   /** Every page there is now. `text` only of the ones this run wrote. */
   private livePages(): { id: string; slug: string; title: string; text?: string }[] {

@@ -857,6 +857,66 @@ describe("the agent", () => {
       assert.deepEqual([r.result.done, agent.toldToFind.length, judge.told.length, agent.told.length], [all, 2, 1, 2]);
     });
 
+    describe("with many documents", () => {
+      const many = (n: number) => Array.from({ length: n }, (_, i) => `d${i + 1}`).map((id) => (doc(id, `Text of ${id}.`), id));
+      /** A conversation that takes a while, and says when it is under way. */
+      const slow = (under: (n: 1 | -1) => void, last: () => Ask[] | Error = () => []): Turn[] => {
+        let ids: string[] = [];
+        return [
+          ({ text }) => (under(1), (ids = [...text.matchAll(/^Document "[^"]*", id (\S+), at/gm)].map((x) => x[1]!)), ids.map((id): Ask => ["read", { id }])),
+          async () => {
+            await new Promise((done) => setTimeout(done, 20));
+            under(-1);
+            const end = last();
+            if (end instanceof Error) throw end;
+            return [...end, ...dones(...ids)];
+          },
+        ];
+      };
+
+      it("compares the first group alone, and then four conversations at the same time", async () => {
+        const all = many(40);
+        let [now, most] = [0, 0];
+        const mosts: number[] = [];
+        agent.finds = Array.from({ length: 10 }, () => slow((n) => (now += n) > most && mosts.push((most = now))));
+        const { result } = await run();
+        assert.deepEqual([[...result.done].sort(), result.failed, result.endedBy], [[...all].sort(), [], null]);
+        assert.deepEqual([mosts, now, agent.toldToFind.length, agent.told.length], [[1, 2, 3, 4], 0, 10, 10]);
+        // The second group was not begun before the first was written up, and the others were compared before that.
+        assert.match(agent.told[0]![0]!, /id d1,/);
+      });
+
+      it("begins no more groups than the money is enough for", async () => {
+        many(40);
+        const one = (await run()).cost / 5;
+        agent.toldToFind = [];
+        const { result } = await run(one * 2.6);
+        assert.deepEqual([result.endedBy, result.done.length, agent.toldToFind.length], ["limit", 16, 4]);
+      });
+
+      it("counts what the answers on their way may cost", async () => {
+        many(8);
+        agent.most = 0.3;
+        // The second conversation asks while the first waits for its answer, and only one of the two fits.
+        const waits: Turn = () => new Promise<Ask[]>((done) => setTimeout(() => done([]), 50));
+        agent.finds = [[waits], [waits]];
+        const { result } = await run(0.5);
+        assert.deepEqual([result.endedBy, result.done, agent.toldToFind.map((c) => c.length)], ["limit", [], [2, 0]]);
+      });
+
+      it("ends once all conversations did when one fails, and begins no other", async () => {
+        many(40);
+        let now = 0;
+        const under = (n: 1 | -1) => void (now += n);
+        agent.finds = [slow(under), slow(under), slow(under, () => new Error("gone")), ...Array.from({ length: 7 }, () => slow(under))];
+        await assert.rejects(run(), /gone/);
+        assert.deepEqual([now, agent.toldToFind.length], [0, 6]);
+        const kept = await files.read("agent.json");
+        await new Promise((done) => setTimeout(done, 50));
+        assert.equal(await files.read("agent.json"), kept);
+      });
+    });
+
     it("spends from the same limit", async () => {
       seats();
       agent.tokens = 100_000;
