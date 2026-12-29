@@ -36,7 +36,6 @@ function preamble(stats: IndexStats, pages: number): string[] {
     "- Memory lags the documents. Before you rely on a line that matters, read the passage it cites.",
     "",
     `Built ${stats.builtAt.slice(0, 10)} from ${plural(stats.documents, "document")}: ${plural(pages, "page")}.`,
-    ...(stats.inDocuments?.length ? ["", "## In one document", "", ...stats.inDocuments] : []),
   ];
 }
 
@@ -55,12 +54,14 @@ const MORE = "- More domains are listed under _index/.";
 export function renderIndex(pages: readonly Page[], stats: IndexStats, budget: number): Map<string, string> {
   const files = new Map<string, string>();
   const head = preamble(stats, pages.length);
+  const inDocuments = stats.inDocuments?.length ? ["", "## In one document", "", ...stats.inDocuments] : [];
   const domains = new Map<string, Page[]>();
   for (const p of pages) domains.set(p.domain || "Other", [...(domains.get(p.domain || "Other") ?? []), p]);
   const sorted = [...domains.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([d, ps]) => [d, [...ps].sort((a, b) => a.slug.localeCompare(b.slug))] as const);
 
   const full = [...head];
   for (const [domain, ps] of sorted) full.push("", `## ${domain}`, "", ...ps.map(entry));
+  full.push(...inDocuments);
   const whole = `${full.join("\n")}\n`;
   if (whole.length <= budget) {
     files.set("_index.md", whole);
@@ -68,7 +69,7 @@ export function renderIndex(pages: readonly Page[], stats: IndexStats, budget: n
   }
 
   const top = [...head, "", "Too many pages to list here: each domain has its own index. Open the one your task is about.", ""];
-  const fits = (lines: readonly string[]) => `${[...top, ...lines].join("\n")}\n`.length + MORE.length <= budget;
+  const fits = (lines: readonly string[]) => `${[...top, ...lines, ...inDocuments].join("\n")}\n`.length + MORE.length <= budget;
   /** One line a domain, naming at most `n` of its pages. */
   const domainLines = (n: number) =>
     sorted.map(([domain, ps]) => `- [[${fileOf(domain)}]] ${domain}: ${plural(ps.length, "page")}. ${ps.slice(0, n).map((p) => p.title).join(", ")}${ps.length > n ? ", ..." : ""}`);
@@ -82,6 +83,7 @@ export function renderIndex(pages: readonly Page[], stats: IndexStats, budget: n
   while (shown > 0 && !fits(lines.slice(0, shown))) shown--;
   top.push(...lines.slice(0, shown));
   if (shown < lines.length) top.push(MORE);
+  top.push(...inDocuments);
   files.set("_index.md", `${top.join("\n")}\n`);
   return files;
 }

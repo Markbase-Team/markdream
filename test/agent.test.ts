@@ -306,7 +306,7 @@ describe("the agent", () => {
         () => [["write_page", { page: "p1", text: `Seats, or not. [D2](d2): "Seats: 5."\n${facts(4, 5)}${TOO}` }]],
         ({ answers }) => {
           // No other words make it a fact that stands.
-          assert.match(refusal(answers), /not in question:\n- Seats, or not\. .* In question: They differ\.$/);
+          assert.match(refusal(answers), /not in question:\n- Seats, or not\. .* Only this is in question: They differ\.$/);
           return [["write_page", { page: "p1", text: `${facts(4, 5)}${TOO}` }], ["done", { document: "d1" }]];
         },
       ]];
@@ -334,16 +334,17 @@ describe("the agent", () => {
         () => [["read", { id: "d1" }], ["report", { a: "d1", b: "d3", verdict: "conflicts", a_quote: "14 days", b_quote: row, reason: "D1 gives it to all." }]],
         () => [["write_page", { slug: "plans", title: "Plans", text: `${platform}\n${pro}\n${whole}${TOO}\n\n## History\n\nOnce. [D3](d3): "None"` }]],
         ({ answers }) => {
-          assert.match(refusal(answers), /send them again word for word:\n- The small plan .* In question: D1 gives it to all\.\n- Pro has .*\n- Three plans\. [^\n]*$/);
+          assert.match(refusal(answers), /send it again word for word:\n- The small plan .* Only this is in question: D1 gives it to all\.\n- Pro has .*\n- Three plans\. [^\n]*$/);
           assert.doesNotMatch(refusal(answers), /cite only the part/);
-          return [["write_page", { slug: "plans", title: "Plans", text: `${pro}\n${whole}${TOO}` }], ["done", { document: "d1" }]];
+          return [["write_page", { slug: "plans", title: "Plans", text: `${pro.replace("has", "gets")}\n${whole}${TOO}` }], ["done", { document: "d1" }]];
         },
       ]];
       agent.tidies = [[({ text }) => {
         assert.doesNotMatch(text, /In question/);
         return [];
       }]];
-      assert.equal(live(await run())[0]!.text, `${pro}\n${whole}${TOO}`);
+      // In other words it is the same question, which was answered.
+      assert.equal(live(await run())[0]!.text, `${pro.replace("has", "gets")}\n${whole}${TOO}`);
     });
 
     it("takes off a page what turned out to be in question, whatever the model does", async () => {
@@ -741,6 +742,24 @@ describe("the agent", () => {
       assert.deepEqual(r.result.start, ["- Seats: [D1](d1)", "- Put: [D2](d2)", "- Sams: [[sams]]", "- Lost: [[lost]]", "- Two: [[two]]"]);
       assert.deepEqual(live(r).map((p) => [p.id, p.text]), [["p3", `${cited(1)}${TOO}\nSee D1 and the seats. [D1](d1): "Seats: 5."\n`]]);
       assert.equal(r.result.endedBy, null);
+    });
+
+    it("makes no page of what is nearly all in one document, and keeps none that grew so", async () => {
+      doc("d1", "Seats: 5.");
+      const six = Array.from({ length: 6 }, (_, i) => cited(i)).join("\n");
+      agent.scripts = [[
+        () => [["read", { id: "d1" }], ["write_page", { slug: "six", title: "Six", text: `${six}${TOO}` }], ["write_page", { slug: "seats", title: "Seats", text: `${cited(0)}${TOO}` }]],
+        ({ answers }) => {
+          assert.match(refusal(answers, 1), /nearly all of this page is what one document says/);
+          return [["edit_page", { page: /page (\S+),/.exec(answers[2]!.text)![1]!, old: cited(0), new: six }], ["done", { document: "d1" }]];
+        },
+      ]];
+      agent.tidies = [[({ text }) => {
+        assert.match(text, /seats \| Seats \| \S+ \| 7 lines, from 2 documents, nearly all of it from d1/);
+        return [start("- Seats: [[seats]]")];
+      }]];
+      const r = await run();
+      assert.deepEqual([r.result.pages, r.result.start], [[], ["- Seats: [D1](d1)"]]);
     });
 
     it("asks once about documents that nothing leads to", async () => {

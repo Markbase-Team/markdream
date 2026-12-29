@@ -257,7 +257,7 @@ export class VaultAgent {
   private changed = new Set<string>();
   /** Agents searched the vault for something and got nothing. */
   private unfound = false;
-  /** Lines it was asked about because their passage is in question, and says it wants all the same. */
+  /** Citations it was asked about because their passage is in question: it says since whether they state that. */
   private asked = new Set<string>();
   /** It was told which documents nothing leads to. */
   private askedStart = false;
@@ -344,14 +344,13 @@ export class VaultAgent {
     for (const p of live.slice(-PAGES_NAMED)) {
       const text = await this.textOfPage(p.id);
       const sources = sourcesOf(text);
-      const all = sources.reduce((n, s) => n + s.lines, 0);
-      const most = sources[0] && sources[0].lines / all >= MOSTLY ? `, nearly all of it from ${sources[0].docId}` : "";
+      const most = isMostlyOne(sources) ? `, nearly all of it from ${sources[0]!.docId}` : "";
       pages.push(`- ${p.slug} | ${p.title} | ${p.id} | ${linesOf(text).filter((l) => l.trim()).length} lines${isTooLong(text) ? ", too long" : ""}, from ${sources.length} documents${most}`);
     }
     const old: string[] = [];
     for (const p of live) for (const [line, now] of await this.overtakenOn(await this.textOfPage(p.id))) old.push(`${p.slug}: ${line}${now ? `\n  What holds now: ${now}` : ""}`);
     const open: string[] = [];
-    for (const p of live) for (const { line, reason } of await this.disputedOn(await this.textOfPage(p.id))) if (!this.asked.has(line)) open.push(`${p.slug}: ${line}\n  In question: ${reason}`);
+    for (const p of live) for (const { line, reason } of await this.disputedOn(await this.textOfPage(p.id))) if (!this.asked.has(citesOf(line))) open.push(`${p.slug}: ${line}\n  In question: ${reason}`);
     const start = await this.lastStart();
     const gone = new Set(this.work.replaced.map((r) => r.docId));
     const used = ((await this.o.source.used?.()) ?? []).filter((f) => !gone.has(f.id));
@@ -443,7 +442,9 @@ export class VaultAgent {
     for (const { id, slug } of this.livePages()) {
       const text = await this.textOfPage(id);
       const [only, ...others] = sourcesOf(text);
-      const doc = only && others.length === 0 && uncitedLines(text).length === 0 ? await this.fileOf(only.docId) : null;
+      // One of this run that grew from one document has given its reader nothing yet that the document does not.
+      const isOne = others.length === 0 || (!this.pages.has(id) && isMostlyOne([only!, ...others]));
+      const doc = only && isOne && uncitedLines(text).length === 0 ? await this.fileOf(only.docId) : null;
       if (!doc) continue;
       this.work.toDocument[slug] = { docId: doc.id, title: doc.title };
       this.drop(id, null);
@@ -839,15 +840,15 @@ export class VaultAgent {
     if (growsTooLong(body, was)) throw new Refusal("page too long", `Nothing was saved: a page is at most ${PAGE_LINES} short lines. Keep what matters most, and leave the rest in its document.`);
     // What was there before is named when the pages are tidied, so that another change of the page is not held up by it.
     const had = lineKeys(was);
-    const open = (await this.disputedOn(body)).filter((o) => !had.has(o.line) && (o.sure || !this.asked.has(o.line)));
+    const open = (await this.disputedOn(body)).filter((o) => !had.has(o.line) && (o.sure || !this.asked.has(citesOf(o.line))));
     if (open.length) {
-      for (const o of open) if (!o.sure) this.asked.add(o.line);
-      const lines = (sure: boolean) => some(open.filter((o) => o.sure === sure).map((o) => `${o.line} In question: ${o.reason}`), 10);
+      for (const o of open) if (!o.sure) this.asked.add(citesOf(o.line));
+      const lines = (sure: boolean) => some(open.filter((o) => o.sure === sure).map((o) => `${o.line} Only this is in question: ${o.reason}`), 10);
       const [all, part] = [lines(true), lines(false)];
-      throw new Refusal("fact in question", `Nothing was saved. Documents disagree on what these lines rest on, and nothing says which one stands.${all ? `\nLeave these out, or cite only the part of the passage that is not in question:\n${all}` : ""}${part ? `\nLeave these out when they state the fact in question. When they say something else, send them again word for word:\n${part}` : ""}`);
+      throw new Refusal("fact in question", `Nothing was saved. Documents disagree on what these lines rest on, and nothing says which one stands.${all ? `\nLeave these out, or cite only the part of the passage that is not in question:\n${all}` : ""}${part ? `\nThese cite a passage that says several things, and only one of them is in question. Leave out a line that states that one. Every other line holds: keep it, and send it again word for word:\n${part}` : ""}`);
     }
     const cut = await this.cutFrom(id, was, body, base, textsOf, why);
-    if (!this.livePage(id) && sourcesOf(body).length < 2) throw new Refusal("one document says it all", "Nothing was made: this page would say only what one document says, and its reader can open that one. Make a page when a topic is spread over several documents: search for the others, and cite them.");
+    if (!this.livePage(id) && isMostlyOne(sourcesOf(body))) throw new Refusal("one document says it all", "Nothing was made: all or nearly all of this page is what one document says, and its reader can open that one. Make a page when a topic is spread over several documents: search for the others, and cite them.");
     const text = markPage(body, [], new Set(), this.today, (c) => {
       const doc = this.files.get(c.docId);
       return !!doc && isUnaccepted(doc, c.quote);
@@ -930,7 +931,7 @@ export class VaultAgent {
     const sources = sourcesOf(text);
     const [only, ...others] = sources;
     // Its reader is as well served by the one document that says most of it. Of any other page the lines have to go somewhere.
-    const mayLose = into !== null || !this.pages.has(id) || (!!only && only.lines / sources.reduce((n, s) => n + s.lines, 0) >= MOSTLY);
+    const mayLose = into !== null || !this.pages.has(id) || isMostlyOne(sources);
     if (persons.length || (facts.length && !(why && mayLose))) {
       const ask = persons.length || !mayLose ? "" : "\nOr say in left_out why nobody needs them on a page.";
       throw new Refusal("lines would be lost", `${into === null ? "This page still has lines that hold" : "The other page does not have these lines yet"}:\n${some([...facts, ...persons], 10)}${ask}`);
@@ -1102,6 +1103,12 @@ export class VaultAgent {
     });
   }
 }
+
+/** Whether one document says all or nearly all that rests on these. */
+const isMostlyOne = (sources: ReturnType<typeof sourcesOf>) => sources.length > 0 && sources[0]!.lines / sources.reduce((n, s) => n + s.lines, 0) >= MOSTLY;
+
+/** What a line rests on, whatever its words. */
+const citesOf = (line: string) => JSON.stringify(citationsOf(line).map((c) => [c.docId, c.quote]));
 
 /** Reasons with how often each is there: "no citation (3), quote not in its document (1)". */
 const countOf = (whys: readonly string[]) => [...new Set(whys)].map((w) => `${w} (${whys.filter((x) => x === w).length})`).join(", ");
