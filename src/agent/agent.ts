@@ -13,7 +13,7 @@ import { schemaProblem } from "../schema.ts";
 import { SourceRefusal, type FileEntry, type AgentSource, type OpenFinding, type PageEntry, type SourceFile } from "../sources/vault.ts";
 import type { Disagreement, Finding } from "../types.ts";
 import { AGENT_SYSTEM, FIND_SYSTEM, FIND_TOOLS, JUDGE_SYSTEM, JUDGE_TOOLS, PAGES_SYSTEM, PAGES_TOOLS, TIDY_SYSTEM, TIDY_TOOLS, TOOLS } from "./prompt.ts";
-import { docLink, docsIn, growsTooLong, isTooLong, lostWithout, lostWithoutPerson, pageLinksOf, overtakenLines, PAGE_LINES, problemsOf, relinked, sourcesOf, staleLines, startNow, startProblem, uncitedLines, rewritten, withoutNotes, type CitedTexts, type LeadsTo } from "./rules.ts";
+import { docLink, docsIn, growsTooLong, isTooLong, lostWithout, lostWithoutPerson, missingProblem, pageLinksOf, overtakenLines, PAGE_LINES, problemsOf, relinked, sourcesOf, staleLines, startNow, startProblem, uncitedLines, rewritten, withoutNotes, type CitedTexts, type LeadsTo } from "./rules.ts";
 
 // The dream as an agent. It is told which documents changed, looks at what it
 // chooses, and writes its pages and what it found into the run. It changes
@@ -56,6 +56,8 @@ export interface AgentResult {
   endedBy: EndedBy;
   /** Where a reader starts: a line for each topic, with the page or the document it is in. Empty when there is nothing to lead to. */
   start: string[];
+  /** What agents searched for and no document says, a few words each. Left out when the pages were not looked at together. */
+  missing?: string[];
 }
 
 /** One answer of the model, for a log. */
@@ -150,6 +152,7 @@ interface Work {
   /** Pages it put away because one document says what they said. */
   toDocument: { [slug: string]: { docId: string; title: string } };
   start?: string[];
+  missing?: string[];
   tidied?: true;
   // Only when judging has a model of its own.
   /** Documents that were compared with the others, and what was noted. */
@@ -250,6 +253,8 @@ export class VaultAgent {
   private needed = 0;
   /** It looks at the pages together: what is in a document may go from them. */
   private tidying = false;
+  /** Agents searched the vault for something and got nothing. */
+  private unfound = false;
 
   constructor(options: AgentOptions) {
     this.o = options;
@@ -289,11 +294,11 @@ export class VaultAgent {
       if (endedBy) break;
     }
     if (!this.o.source.over) await this.tidy(endedBy === null);
-    const { found, settled, replaced, done, failed, start } = this.work;
+    const { found, settled, replaced, done, failed, start, missing } = this.work;
     // A person reads that a document is out of date as a whole, and not each of its passages as well.
     const whole = new Set(replaced.map((r) => r.docId));
     const passages = oneCorrectionEach(found.filter((d) => !d.sides.some((s) => whole.has(s.docId))));
-    return { pages: this.changedPages(), findings: [...replaced.map(replacedFinding), ...passages.map((d) => findingOf(d, this.today))], settled, done, failed, endedBy, start: start ?? (await this.lastStart()) };
+    return { pages: this.changedPages(), findings: [...replaced.map(replacedFinding), ...passages.map((d) => findingOf(d, this.today))], settled, done, failed, endedBy, start: start ?? (await this.lastStart()), ...(missing && { missing }) };
   }
 
   /** Look at all pages together, once whatever changed was read, and leave fewer. `ask`: the model may be asked. */
@@ -342,11 +347,14 @@ export class VaultAgent {
     const start = await this.lastStart();
     const gone = new Set(this.work.replaced.map((r) => r.docId));
     const used = ((await this.o.source.used?.()) ?? []).filter((f) => !gone.has(f.id));
+    const searched = (await this.o.source.searched?.()) ?? [];
+    this.unfound = searched.some((s) => !s.found);
     return [
       `Today is ${this.today}.`,
       `Pages (name | title | id | how long, and from what):\n${pages.join("\n") || "(none)"}`,
       `Documents read just now:\n${this.work.read.slice(0, DOCS_NAMED).map((d) => `- ${docLink(d.id, d.title)}`).join("\n")}`,
       ...(used.length ? [`What agents opened most, on how many days of the last month:\n${used.map((f) => `- ${docLink(f.id, f.title)}: ${f.days} days`).join("\n")}`] : []),
+      ...(searched.length ? [`What agents searched for, on how many days of the last month:\n${searched.map((s) => `- ${JSON.stringify(s.words)}: ${s.days} days${s.found ? "" : ", and it gave nothing"}`).join("\n")}`] : []),
       ...(this.work.replaced.length ? [`Out of date as a whole, so lead nobody there:\n${this.work.replaced.map((r) => `- ${r.docId}: ${r.reason}`).join("\n")}`] : []),
       ...(old.length ? [`These lines rest on passages that are out of date. Say what holds now instead, in one plain line where the old one stood, from the document that says it:\n${old.slice(0, OLD_NAMED).map((l) => `- ${l}`).join("\n")}`] : []),
       ...(start.length ? [`Where to look, as it was:\n${start.join("\n")}`] : []),
@@ -433,12 +441,15 @@ export class VaultAgent {
     return at === -1 ? [] : lines.slice(at + 1).filter((l) => l.startsWith("- "));
   }
 
-  private async startPage(text: string): Promise<string> {
+  private async startPage(text: string, missing: readonly string[]): Promise<string> {
     const lines = linesOf(text).map((l) => l.trim()).filter(Boolean);
     const live = new Set(this.livePages().map((p) => p.slug));
-    const problem = startProblem(lines, (slug) => live.has(slug), await this.opens(lines.flatMap(docsIn)));
+    const none = missing.map((m) => m.trim()).filter(Boolean);
+    const problem = startProblem(lines, (slug) => live.has(slug), await this.opens(lines.flatMap(docsIn))) ?? missingProblem(none);
     if (problem) throw new Refusal("not where to look", `Nothing was saved. ${problem}`);
     this.work.start = lines;
+    // Nobody searched in vain: there is nothing it could rest on.
+    this.work.missing = this.unfound ? none : [];
     await this.keep();
     const named = new Set(lines.flatMap(pageLinksOf));
     const left = [...live].filter((slug) => !named.has(slug));
@@ -672,7 +683,7 @@ export class VaultAgent {
       case "replaced":
         return this.replaced(text("document"), text("by"), input.by_quote as string, text("reason"));
       case "start_page":
-        return this.startPage(text("text"));
+        return this.startPage(text("text"), (input.missing as string[] | undefined) ?? []);
       default:
         return this.settle(text("finding"));
     }

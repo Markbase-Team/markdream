@@ -594,6 +594,32 @@ describe("the agent", () => {
       assert.equal(t.keeper.asked.filter((a) => a === "/api/used").length, 1);
     });
 
+    it("tells what agents searched for, and says what no document answers", async () => {
+      doc("d1", "Seats: 5.");
+      t.keeper.searches = [{ words: "backup \"policy\"", days: 3, found: false }, { words: "seats", days: 1, found: true }];
+      const page = (missing: string[]): Ask => ["start_page", { text: "- Seats: [D1](d1)", missing }];
+      agent.tidies = [[
+        ({ text }) => {
+          assert.match(text, /What agents searched for, on how many days of the last month:\n- "backup \\"policy\\"": 3 days, and it gave nothing\n- "seats": 1 days$/);
+          return [page(["a", "b", "c", "d"]), page(["See [D1](d1)"]), page(["How long backups are kept", " "])];
+        },
+        ({ answers }) => {
+          assert.match(refusal(answers, 0), /At most 3 topics/);
+          assert.match(refusal(answers, 1), /few plain words, with no link: See/);
+          assert.equal(answers[2]!.refused, undefined);
+          return [];
+        },
+      ]];
+      assert.deepEqual((await run()).result.missing, ["How long backups are kept"]);
+    });
+
+    it("says nothing is missing when no search gave nothing", async () => {
+      doc("d1", "Seats: 5.");
+      t.keeper.searches = [{ words: "seats", days: 1, found: true }];
+      agent.tidies = [[() => [["start_page", { text: "- Seats: [D1](d1)", missing: ["Backups"] }]]]];
+      assert.deepEqual((await run()).result.missing, []);
+    });
+
     it("does by rule what needs no model when the money is spent, and asks nothing when nothing changed", async () => {
       startOf("Nothing to see.");
       t.keeper.pages.set("p1", { title: "One", text: cited(1) });

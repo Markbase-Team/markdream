@@ -20,6 +20,8 @@ const PAGE_CHARS = 4000;
 /** The most lines of the page a reader starts at, and characters of one, without its links. */
 export const START_LINES = 15;
 const START_CHARS = 120;
+/** The most topics that are said to be in no document. */
+export const MISSING = 3;
 
 const HEADING = /^#{1,6}\s/;
 const WAITING = /^\s*(?:[-*]\s)?\s*Not accepted yet: the (?:(?:line|\d+ lines) below|next (?:sentence|\d+ sentences))\.\s*$/;
@@ -191,6 +193,13 @@ export function startProblem(lines: readonly string[], isPage: (slug: string) =>
     if (line.replace(PAGE_LINK, "").replace(DOC_LINK, "").length > START_CHARS) return `A topic in a few words, and no more: ${line}`;
   }
   return null;
+}
+
+/** What is wrong with the topics that no document answers, or null. */
+export function missingProblem(topics: readonly string[]): string | null {
+  if (topics.length > MISSING) return `At most ${MISSING} topics in missing: the ones searched for most.`;
+  const bad = topics.find((t) => t.length > START_CHARS || /[\r\n[\]<>]/.test(t));
+  return bad === undefined ? null : `A topic in missing is a few plain words, with no link: ${bad}`;
 }
 
 /** The documents a line links to, by id. */
