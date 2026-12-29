@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { isUpcoming, notAccepted, oneCorrectionEach, overlap, parseCompare, withAcceptance, type CheckDoc } from "../check/prompts.ts";
 import { anchorOf, isUnaccepted, looseAnchorOf, passagesOf } from "../anchor.ts";
-import { citationsOf, currentLines, linkOf, markPage, type Citation } from "../dream/page.ts";
+import { citationsOf, currentLines, lineKey, lineKeys, linkOf, markPage, type Citation } from "../dream/page.ts";
 import { slugOf } from "../dream/prompts.ts";
 import { findingOf, replacedFinding, type Replaced } from "../findings.ts";
 import type { JsonObject } from "../json.ts";
@@ -13,7 +13,7 @@ import { schemaProblem } from "../schema.ts";
 import { SourceRefusal, type FileEntry, type AgentSource, type OpenFinding, type PageEntry, type SourceFile } from "../sources/vault.ts";
 import type { Disagreement, Finding } from "../types.ts";
 import { AGENT_SYSTEM, FIND_SYSTEM, FIND_TOOLS, JUDGE_SYSTEM, JUDGE_TOOLS, PAGES_SYSTEM, PAGES_TOOLS, TIDY_SYSTEM, TIDY_TOOLS, TOOLS } from "./prompt.ts";
-import { docLink, docsIn, growsTooLong, isTooLong, lostWithout, lostWithoutPerson, missingProblem, pageLinksOf, overtakenLines, PAGE_LINES, problemsOf, relinked, sourcesOf, staleLines, startNow, startProblem, uncitedLines, rewritten, withoutNotes, type CitedTexts, type LeadsTo } from "./rules.ts";
+import { changedLines, docLink, docsIn, growsTooLong, isTooLong, lostWithout, lostWithoutPerson, missingProblem, pageLinksOf, overtakenLines, PAGE_LINES, problemsOf, relinked, sourcesOf, staleLines, startNow, startProblem, uncitedLines, rewritten, withoutNotes, type CitedTexts, type LeadsTo } from "./rules.ts";
 
 // The dream as an agent. It is told which documents changed, looks at what it
 // chooses, and writes its pages and what it found into the run. It changes
@@ -151,6 +151,8 @@ interface Work {
   read: { id: string; title: string }[];
   /** Pages it put away because one document says what they said. */
   toDocument: { [slug: string]: { docId: string; title: string } };
+  /** What it left out of the pages that were there, and why. */
+  leftOut?: { page: string; lines: string[]; reason: string }[];
   start?: string[];
   missing?: string[];
   tidied?: true;
@@ -251,8 +253,8 @@ export class VaultAgent {
   /** What was spent when the few documents at hand were begun, and the most that any few needed to be left. */
   private began = 0;
   private needed = 0;
-  /** It looks at the pages together: what is in a document may go from them. */
-  private tidying = false;
+  /** The documents that changed: what the pages say from them may change too. */
+  private changed = new Set<string>();
   /** Agents searched the vault for something and got nothing. */
   private unfound = false;
 
@@ -273,6 +275,7 @@ export class VaultAgent {
     for await (const part of this.o.source.changes()) {
       const left = part.filter((f) => !past.has(f.id));
       total += left.length;
+      for (const f of part) this.changed.add(f.id);
       const docs = left.flatMap((f): ChangedDoc[] => (f.state === "deleted" ? [{ id: f.id, state: f.state }] : f.state === "changed" && f.kind === "document" ? [f] : []));
       // A page a person edited is as they want it. What a document said that may not be read any more, whoever keeps the pages takes off them.
       this.work.done.push(...left.filter((f) => f.kind === "page" || f.state === "refused").map((f) => f.id));
@@ -305,7 +308,6 @@ export class VaultAgent {
   private async tidy(ask: boolean): Promise<void> {
     if (this.work.tidied || this.work.done.length === 0) return;
     this.forget();
-    this.tidying = true;
     if (ask && this.work.read.length > 0) await this.askToTidy();
     await this.tidyByRule();
     this.work.tidied = true;
@@ -363,6 +365,18 @@ export class VaultAgent {
 
   /** The lines of a page that rest on what was found to be out of date, in this run or before it, each with the line that says what holds now. Of a whole document that was replaced there is none. */
   private async overtakenOn(text: string): Promise<Map<string, string | null>> {
+    const { whole, onIt } = await this.outOfDate(text);
+    const said = citationsOf(currentLines(text).join("\n"));
+    return new Map(overtakenLines(text, (c) => whole.has(c.docId) || !!onIt(c)).map((line) => {
+      const now = citationsOf(line).flatMap((c) => onIt(c)?.now ?? [])[0] ?? null;
+      // The page may say it already, in better words.
+      const [cite] = now === null ? [] : citationsOf(now);
+      return [line, cite && !said.some((c) => c.docId === cite.docId && (anchorOf(cite.quote, c.quote) ?? anchorOf(c.quote, cite.quote))) ? now : null];
+    }));
+  }
+
+  /** What is known to be out of date of the documents a text cites: all of some, and passages of others. */
+  private async outOfDate(text: string): Promise<{ whole: Set<string>; onIt: (c: Citation) => { passage: string; now: string | null } | undefined }> {
     const old = new Map<string, { passage: string; now: string | null }[]>();
     const whole = new Set<string>();
     const add = (id: string, passage: string, now: string | null) => void old.set(id, [...(old.get(id) ?? []), { passage, now }]);
@@ -378,14 +392,7 @@ export class VaultAgent {
       const [stale, cause] = [d.sides.find((s) => s.role === "outdated"), d.sides.find((s) => s.role === "cause")];
       if (stale && cause && !isUpcoming(d, this.today)) for (const p of passagesOf(stale)) add(stale.docId, p.exact, nowLine(d.how, cause.docId, cause.title, cause.anchor.exact));
     }
-    const said = citationsOf(currentLines(text).join("\n"));
-    const onIt = ({ docId, quote }: Citation) => old.get(docId)?.find((o) => anchorOf(o.passage, quote));
-    return new Map(overtakenLines(text, (c) => whole.has(c.docId) || !!onIt(c)).map((line) => {
-      const now = citationsOf(line).flatMap((c) => onIt(c)?.now ?? [])[0] ?? null;
-      // The page may say it already, in better words.
-      const [cite] = now === null ? [] : citationsOf(now);
-      return [line, cite && !said.some((c) => c.docId === cite.docId && (anchorOf(cite.quote, c.quote) ?? anchorOf(c.quote, cite.quote))) ? now : null];
-    }));
+    return { whole, onIt: ({ docId, quote }) => old.get(docId)?.find((o) => anchorOf(o.passage, quote)) };
   }
 
   /** What holds whatever the model did: no page says what is out of date, one that says only what one document says goes, and no link leads to a page that is gone. */
@@ -669,13 +676,13 @@ export class VaultAgent {
       case "history":
         return this.history(text("id"), input.before as number);
       case "write_page":
-        return this.writePage(text("page"), text("slug"), text("title"), text("text"));
+        return this.writePage(text("page"), text("slug"), text("title"), text("text"), text("left_out"));
       case "edit_page":
-        return this.editPage(text("page"), text("old"), text("new"));
+        return this.editPage(text("page"), text("old"), text("new"), text("left_out"));
       case "merge_page":
-        return this.putAway(text("page"), text("into"));
+        return this.putAway(text("page"), text("into"), text("left_out"));
       case "archive_page":
-        return this.putAway(text("page"), null);
+        return this.putAway(text("page"), null, text("left_out"));
       case "note":
         return this.note(input, text("a"), text("b"));
       case "report":
@@ -747,8 +754,12 @@ export class VaultAgent {
 
   // Writing pages. They stay in the run until it ends.
 
-  private async writePage(id: string, name: string, title: string, given: string): Promise<string> {
+  private async writePage(id: string, name: string, title: string, given: string, why: string): Promise<string> {
     if (id && !this.livePage(id)) throw new Refusal("not a page", NOT_A_PAGE);
+    const withoutTitle = linesOf(given)[0]?.replace(/^#\s+/, "").trim() === title ? linesOf(given).slice(1).join("\n") : given;
+    // People know a page by its name, and link to it.
+    const there = this.pages.has(id) ? this.livePage(id) : undefined;
+    if (there) return this.savePage(id, there.slug, there.title, withoutTitle, why);
     const slug = slugOf(name);
     if (slug === START_SLUG) throw new Refusal("name of the first page", "The page of this name is written for you, from start_page. Choose another name.");
     if (!slug || !title) throw new Refusal("no name or title", "A page needs a slug of English words, and a title.");
@@ -757,20 +768,19 @@ export class VaultAgent {
     const clash = this.livePage(id)?.slug === slug ? null : (this.o.source.clashOf?.(slug) ?? null);
     if (clash !== null) throw new Refusal("name of a document", `The document ${clash} has this name, and a link to it would open the page. Choose another name.`);
     if (!id && [...this.pages.values()].some((p) => p.deleted && slugIn(p.path) === slug)) throw new Refusal("page a person deleted", "A page of this name was put away or deleted by a person. Do not make it again.");
-    const body = linesOf(given)[0]?.replace(/^#\s+/, "").trim() === title ? linesOf(given).slice(1).join("\n") : given;
-    return this.savePage(id || randomUUID(), slug, title, body);
+    return this.savePage(id || randomUUID(), slug, title, withoutTitle, why);
   }
 
-  private async editPage(id: string, old: string, next: string): Promise<string> {
+  private async editPage(id: string, old: string, next: string, why: string): Promise<string> {
     const page = this.livePage(id);
     if (!page) throw new Refusal("not a page", NOT_A_PAGE);
     const parts = withoutNotes(await this.textOfPage(id)).split(old);
     if (old && parts.length > 2) throw new Refusal("passage there more than once", "The page has this passage more than once. Give more of what is around it.");
     if (!old || parts.length !== 2) throw new Refusal("passage not on the page", "The page does not have this passage, character for character. Read it again.");
-    return this.savePage(id, page.slug, page.title, parts.join(next));
+    return this.savePage(id, page.slug, page.title, parts.join(next), why);
   }
 
-  private async savePage(id: string, slug: string, title: string, given: string): Promise<string> {
+  private async savePage(id: string, slug: string, title: string, given: string, why: string): Promise<string> {
     const base = this.pages.has(id) ? (await this.fileOf(id))!.text : undefined;
     const was = this.livePage(id) ? await this.textOfPage(id) : "";
     const body = withoutNotes(given).replace(/\n{3,}/g, "\n\n").trim();
@@ -779,12 +789,14 @@ export class VaultAgent {
     if (problems.length) throw new Refusal(countOf(problems.map((p) => p.why)), `Nothing was saved.\n${some(problems.map((p) => p.text), 10)}`);
     if (citationsOf(body).length === 0) throw new Refusal("nothing cited", "Nothing was saved: the page would say nothing from a document. Archive it, or merge it into another.");
     if (growsTooLong(body, was)) throw new Refusal("page too long", `Nothing was saved: a page is at most ${PAGE_LINES} short lines. Keep what matters most, and leave the rest in its document.`);
+    const cut = await this.cutFrom(id, was, body, base, textsOf, why);
     if (!this.livePage(id) && sourcesOf(body).length < 2) throw new Refusal("one document says it all", "Nothing was made: this page would say only what one document says, and its reader can open that one. Make a page when a topic is spread over several documents: search for the others, and cite them.");
     const text = markPage(body, [], new Set(), this.today, (c) => {
       const doc = this.files.get(c.docId);
       return !!doc && isUnaccepted(doc, c.quote);
     }).body;
     const others = !this.livePage(id) && !body.includes("[[") && this.livePages().length > 0;
+    this.leaveOut(slug, cut, why);
     const before = this.pages.get(id);
     if (before && base!.trim() === text.trim() && before.title === title && slugIn(before.path) === slug) delete this.work.pages[id];
     else this.work.pages[id] = { id, status: "live", slug, title, text, ...(base === undefined ? {} : { base }) };
@@ -794,15 +806,74 @@ export class VaultAgent {
     return `Saved: page ${id}, name ${slug}.${stale.length ? `\nThe documents do not say this any more. Correct these lines, or move them to History:\n${some(stale, 10)}` : ""}${old.length ? `\nThese lines rest on passages that were found to be out of date. Say what holds now, or move them to History:\n${some(old, 10)}` : ""}${others ? "\nIt links to no other page. If one is related, end this page with See also: [[its name]], and add this page to that one's line." : ""}`;
   }
 
-  private async putAway(id: string, into: string | null): Promise<string> {
+  /**
+   * The facts a page would lose with this change, which need a reason. A line
+   * that was there when the run began stays word for word: whoever reads the
+   * page again would have to look for what is new in it. It may change when its
+   * document did or it is out of date, and for room: when the page is too long,
+   * would be with what is new, or takes in another.
+   */
+  private async cutFrom(id: string, was: string, body: string, base: string | undefined, textsOf: (id: string) => CitedTexts, why: string): Promise<string[]> {
+    const gone = changedLines(withoutNotes(was), body);
+    const free = await this.mayChange([...gone, ...linesOf(body)], textsOf);
+    const kept = gone.filter((l) => !free.has(l));
+    const own = lineKeys(base ?? "");
+    const held = kept.filter((l) => own.has(l));
+    const tookIn = Object.values(this.work.pages).filter((p) => p.status === "merged" && p.into!.id === id);
+    if (held.length && tookIn.length === 0) {
+      const had = lineKeys(was);
+      const fresh = linesOf(body).map(lineKey).filter((l) => free.has(l) && !had.has(l));
+      const full = [...linesOf(was).filter((l) => !free.has(lineKey(l)) || !gone.includes(lineKey(l))), ...fresh].join("\n");
+      if (!isTooLong(was) && !isTooLong(full)) throw new Refusal("line that still holds changed", `Nothing was saved. Nothing changed about these lines, so they stay word for word:\n${some(held, 10)}`);
+    }
+    // What it wrote itself in this run it may take back.
+    const before = [base ?? "", ...(await Promise.all(tookIn.filter((p) => this.pages.has(p.id)).map(async (p) => (await this.fileOf(p.id))?.text ?? "")))].join("\n");
+    const known = new Set(citationsOf(before).map((c) => JSON.stringify([c.docId, c.quote])));
+    const facts = kept.filter((l) => citationsOf(l).some((c) => known.has(JSON.stringify([c.docId, c.quote]))));
+    const lost = await this.lostFrom(facts.join("\n"), body, [id], textsOf);
+    if (lost.length && !why) throw new Refusal("facts would be lost", `Nothing was saved. No page would say this any more. Keep it, or say in left_out why nobody needs it:\n${some(lost, 10)}`);
+    return lost;
+  }
+
+  /** Of these lines, the ones whose document changed, or that rest on something that is out of date or in question. */
+  private async mayChange(lines: readonly string[], textsOf: (id: string) => CitedTexts): Promise<Set<string>> {
+    const text = lines.join("\n");
+    const { whole, onIt } = await this.outOfDate(text);
+    const inQuestion = (c: Citation) => this.work.found.some((d) => d.sides.some((s) => s.docId === c.docId && passagesOf(s).some((p) => anchorOf(p.exact, c.quote) ?? anchorOf(c.quote, p.exact))));
+    const stale = new Set(staleLines(text, textsOf));
+    return new Set(lines.map(lineKey).filter((l) => stale.has(l) || citationsOf(l).some((c) => this.changed.has(c.docId) || whole.has(c.docId) || !!onIt(c) || inQuestion(c))));
+  }
+
+  /** The lines that hold and that neither this text nor any other page would say. */
+  private async lostFrom(text: string, left: string, but: readonly string[], textsOf: (id: string) => CitedTexts): Promise<string[]> {
+    const lost = lostWithout(text, left, textsOf);
+    const citing = new Set<string>();
+    for (const docId of new Set(citationsOf(lost.join("\n")).map((c) => c.docId))) for (const p of await this.pagesCiting(docId)) if (!but.includes(p.id)) citing.add(p.id);
+    const others = await Promise.all([...citing].map((id) => this.textOfPage(id)));
+    return lostWithout(lost.join("\n"), [left, ...others.map((o) => currentLines(o).join("\n"))].join("\n"), textsOf);
+  }
+
+  private leaveOut(page: string, lines: string[], reason: string): void {
+    if (lines.length) (this.work.leftOut ??= []).push({ page, lines, reason });
+  }
+
+  private async putAway(id: string, into: string | null, why: string): Promise<string> {
     const page = this.livePage(id);
     const target = into === null ? null : this.livePage(into);
     if (!page || target === undefined) throw new Refusal("not a page", NOT_A_PAGE);
     if (id === into) throw new Refusal("merged into itself", "A page cannot be merged into itself.");
     const [text, there] = [await this.textOfPage(id), into === null ? "" : await this.textOfPage(into)];
-    const lost = this.tidying ? lostWithoutPerson(text, there) : lostWithout(text, there, await this.textsFor(text));
-    if (lost.length) throw new Refusal("lines would be lost", `${into === null ? "This page still has lines that hold" : "The other page does not have these lines yet"}:\n${some(lost, 10)}`);
-    const [only, ...others] = sourcesOf(text);
+    const facts = await this.lostFrom(text, there, [id], await this.textsFor(text));
+    const persons = lostWithoutPerson(text, there);
+    const sources = sourcesOf(text);
+    const [only, ...others] = sources;
+    // Its reader is as well served by the one document that says most of it. Of any other page the lines have to go somewhere.
+    const mayLose = into !== null || !this.pages.has(id) || (!!only && only.lines / sources.reduce((n, s) => n + s.lines, 0) >= MOSTLY);
+    if (persons.length || (facts.length && !(why && mayLose))) {
+      const ask = persons.length || !mayLose ? "" : "\nOr say in left_out why nobody needs them on a page.";
+      throw new Refusal("lines would be lost", `${into === null ? "This page still has lines that hold" : "The other page does not have these lines yet"}:\n${some([...facts, ...persons], 10)}${ask}`);
+    }
+    this.leaveOut(page.slug, facts, why);
     const doc = into === null && only && others.length === 0 ? await this.fileOf(only.docId) : null;
     if (doc) this.work.toDocument[page.slug] = { docId: doc.id, title: doc.title };
     this.drop(id, into);

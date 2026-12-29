@@ -113,14 +113,20 @@ export function rewritten(body: string, instead: ReadonlyMap<string, string | nu
   return kept.join("\n").replace(/\n{3,}/g, "\n\n").trim();
 }
 
-/** What of a page would be lost if it went and only `into` stayed: passages that still hold, and a person's lines. */
-export function lostWithout(body: string, into: string, textsOf: TextsOf): string[] {
-  const cited = new Set(citationsOf(into).map((c) => JSON.stringify([c.docId, c.quote])));
-  const held = currentLines(body).filter((l) => citationsOf(l).some((c) => says(textsOf(c.docId).now, c) && !cited.has(JSON.stringify([c.docId, c.quote]))));
-  return [...held.map(lineKey), ...lostWithoutPerson(body, into)];
+/** The lines of a page that rest on a passage which still holds, and which `left` does not cite. */
+export function lostWithout(body: string, left: string, textsOf: TextsOf): string[] {
+  const cited = citationsOf(left);
+  return currentLines(body).filter((l) => citationsOf(l).some((c) => says(textsOf(c.docId).now, c) && !cited.some((o) => o.docId === c.docId && o.quote.includes(c.quote)))).map(lineKey);
 }
 
-/** Only a person's lines. What the dream wrote is in the documents still. */
+/** The lines with a source that a page no longer has word for word, or has only under History. */
+export function changedLines(was: string, next: string): string[] {
+  const [there, now] = [lineKeys(next), lineKeys(...currentLines(next))];
+  const current = lineKeys(...currentLines(was));
+  return linesOf(was).map(lineKey).filter((l) => citationsOf(l).length > 0 && !(current.has(l) ? now : there).has(l));
+}
+
+/** The lines a person wrote on a page that the other one does not have. */
 export function lostWithoutPerson(body: string, into: string): string[] {
   const there = lineKeys(into);
   return uncitedLines(body).filter((l) => !there.has(l));

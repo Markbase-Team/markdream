@@ -261,6 +261,115 @@ describe("the agent", () => {
     assert.deepEqual((await run()).result.pages.map((p) => p.status === "merged" && p.into), [{ id: "Three", slug: "three" }, { id: "Three", slug: "three" }]);
   });
 
+  describe("on pages that were there", () => {
+    const said = (n: number) => `Fact ${n}. [Old](old): "Fact number ${n}."`;
+    const facts = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => said(from + i)).join("\n");
+    const NEW = 'The trial is 14 days. [D1](d1): "14 days"';
+    beforeEach(() => {
+      doc("d1", "The trial is 14 days.");
+      t.keeper.documents.set("old", { title: "Old", text: Array.from({ length: 60 }, (_, i) => `Fact number ${i + 1}.`).join("\n\n") });
+    });
+    const there = (id: string, text: string) => void t.keeper.pages.set(id, { title: id.toUpperCase(), text });
+    const text = (r: AgentRun, id: string) => live(r).find((p) => p.id === id)?.text;
+    const leftOut = async () => (JSON.parse((await files.read("agent.json"))!) as { leftOut?: { page: string; lines: string[]; reason: string }[] }).leftOut;
+
+    it("leaves a line as it is when nothing about it changed, and a page its name", async () => {
+      there("p1", `${NEW.replace("14 days.", "Two weeks.")}\n${facts(1, 2)}\n\n## History\n${said(3)}`);
+      agent.scripts = [[
+        () => [
+          ["read", { id: "d1" }],
+          ["edit_page", { page: "p1", old: "Fact 1.", new: "The first fact.", left_out: "It reads better." }],
+          ["edit_page", { page: "p1", old: said(2), new: "" }],
+          ["edit_page", { page: "p1", old: said(3), new: "" }],
+          ["write_page", { page: "p1", slug: "x", title: "X", text: `${NEW}\n${said(1)}\n\n## History\n${facts(2, 3)}` }],
+          ["write_page", { page: "p1", slug: "x", title: "X", text: `# X\n${facts(1, 2)}\n${NEW}\n\n## History\n${said(3)}` }],
+        ],
+        ({ answers }) => {
+          for (const [at, n] of [[1, 1], [2, 2], [3, 3], [4, 2]] as const) assert.match(refusal(answers, at), new RegExp(`stay word for word:\\n- Fact ${n}\\.[^\\n]*$`));
+          assert.match(answers[5]!.text, /^Saved: page p1, name p1\./);
+          return [["done", { document: "d1" }]];
+        },
+      ]];
+      const r = await run();
+      assert.deepEqual(live(r).map((p) => [p.slug, p.title]), [["p1", "P1"]]);
+      assert.match(text(r, "p1")!, /^Fact 1\.[^]*The trial is 14 days\./);
+      assert.equal(await leftOut(), undefined);
+    });
+
+    it("lets a line change once its document says otherwise, is out of date, or is in question", async () => {
+      t.keeper.documents.set("d2", { title: "D2", text: "Seats: 5." });
+      there("p1", `${said(1)}\nSeats are 5. [D2](d2): "Seats: 5."\nGone. [Old](old): "Not there."\n${facts(4, 5)}`);
+      t.keeper.findings.set("old", [{ id: "f1", reason: "Newer.", quote: "Fact number 1.", newer: "other", other: { id: "d2", quote: "Seats: 5." } }]);
+      agent.scripts = [[
+        () => [["read", { id: "d1" }], ["report", { a: "d1", b: "d2", verdict: "conflicts", a_quote: "14 days", b_quote: "Seats: 5.", reason: "They differ." }]],
+        () => [["write_page", { page: "p1", text: `Seats, or not. [D2](d2): "Seats: 5."\n${facts(4, 5)}` }], ["done", { document: "d1" }]],
+      ]];
+      const r = await run();
+      assert.equal(text(r, "p1"), `Seats, or not. [D2](d2): "Seats: 5."\n${facts(4, 5)}`);
+    });
+
+    it("makes room on a full page, and asks why a fact goes that no other page says", async () => {
+      there("p1", facts(1, 40));
+      there("p2", `${facts(1, 1)}\nToo. [D8](d8): "As said."`);
+      agent.scripts = [[
+        () => [
+          ["read", { id: "d1" }],
+          ["edit_page", { page: "p1", old: said(2), new: "" }],
+          ["edit_page", { page: "p1", old: said(1), new: NEW }],
+          ["edit_page", { page: "p1", old: said(2), new: "" }],
+        ],
+        ({ answers }) => {
+          assert.match(refusal(answers, 1), /word for word/);
+          // The other page still says the first one.
+          assert.match(answers[2]!.text, /^Saved/);
+          assert.match(refusal(answers, 3), /word for word/);
+          return [["edit_page", { page: "p1", old: said(2), new: 'It ends. [D1](d1): "The trial"' }]];
+        },
+        ({ answers }) => {
+          assert.match(refusal(answers), /say in left_out why nobody needs it:\n- Fact 2\.[^\n]*$/);
+          return [["edit_page", { page: "p1", old: said(2), new: 'It ends. [D1](d1): "The trial"', left_out: "Done long ago." }], ["done", { document: "d1" }]];
+        },
+      ]];
+      const r = await run();
+      assert.doesNotMatch(text(r, "p1")!, /Fact 2\./);
+      assert.deepEqual(await leftOut(), [{ page: "p1", lines: [said(2)], reason: "Done long ago." }]);
+    });
+
+    it("merges two pages, and loses a fact of neither without a reason", async () => {
+      const other = 'Too. [D8](d8): "As said."';
+      there("p1", `${facts(1, 2)}\n${other}`);
+      there("p2", `${facts(3, 4)}\n${other}`);
+      there("p3", `${facts(5, 6)}\n${other}\nBy a person.`);
+      there("p4", `${facts(7, 8)}\n${facts(9, 10)}\n${other}`);
+      agent.scripts = [[() => [["read", { id: "d1" }]], () => [["done", { document: "d1" }]]]];
+      agent.tidies = [[
+        () => [
+          ["edit_page", { page: "p1", old: said(2), new: `${facts(2, 3)}` }],
+          ["merge_page", { page: "p2", into: "p1" }],
+          ["merge_page", { page: "p2", into: "p1", left_out: "Four is old." }],
+          ["edit_page", { page: "p1", old: said(3), new: "" }],
+          ["edit_page", { page: "p1", old: said(1), new: 'First. [Old](old): "Fact number 1."' }],
+          ["archive_page", { page: "p3", left_out: "Nobody reads it." }],
+          ["archive_page", { page: "p4" }],
+          ["archive_page", { page: "p4", left_out: "The document says it." }],
+        ],
+        ({ answers }) => {
+          assert.match(refusal(answers, 1), /does not have these lines yet:\n- Fact 4\.[^\n]*\nOr say in left_out/);
+          assert.equal(answers[2]!.text, "Put away.");
+          assert.match(refusal(answers, 3), /No page would say this any more[^\n]*\n- Fact 3\./);
+          assert.match(answers[4]!.text, /^Saved/);
+          assert.doesNotMatch(refusal(answers, 5), /left_out/);
+          assert.match(refusal(answers, 6), /Or say in left_out/);
+          assert.equal(answers[7]!.text, "Put away.");
+          return [];
+        },
+      ]];
+      const r = await run();
+      assert.match(text(r, "p1")!, /^First\.[^\n]*\nFact 2\.[^\n]*\nFact 3\./);
+      assert.deepEqual((await leftOut())!.map((l) => [l.page, l.lines.length, l.reason]), [["p2", 1, "Four is old."], ["p4", 4, "The document says it."]]);
+    });
+  });
+
   it("only reports what is wrong in a document, in words that are there", async () => {
     doc("d1", "The trial is 30 days.");
     doc("d2", "The trial is 14 days now.", "Nothing yet.");

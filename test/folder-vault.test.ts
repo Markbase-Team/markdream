@@ -227,7 +227,7 @@ describe("the agent on a folder", () => {
     assert.deepEqual((await dream()).done, ["a.md"]);
   }));
 
-  it("merges, renames and puts pages away, and keeps what they said", desk(async ({ docs, memory, agent, dream }) => {
+  it("merges and puts pages away, keeps what they said, and lets a page keep its name", desk(async ({ docs, memory, agent, dream }) => {
     await docs.write("a.md", "Alpha is one.\n\nBeta is two.");
     await docs.write("b.md", "Beside.");
     const [one, two] = [cite("One.", "a.md", "Alpha is one."), cite("Two.", "a.md", "Beta is two.")];
@@ -239,22 +239,22 @@ describe("the agent on a folder", () => {
         return [["read", { id: "a.md" }], ["merge_page", { page: gone, into: alpha }], beside("both", `${one}\n${two}`, alpha), ["merge_page", { page: beta, into: alpha }], ["done", { document: "a.md" }]];
       },
     ]]);
-    assert.deepEqual([await memory.read("alpha.md"), await memory.read("beta.md"), await memory.read("gone.md")], Array(3).fill("MOVED TO [[both]]\n"));
+    assert.deepEqual([await memory.read("beta.md"), await memory.read("gone.md"), await memory.read("both.md")], ["MOVED TO [[alpha]]\n", "MOVED TO [[alpha]]\n", null]);
     assert.match((await memory.read("_archive/beta.md"))!, /Beta is two/);
-    assert.match((await memory.read("both.md"))!, /Beta is two/);
-    assert.doesNotMatch((await memory.read("_index.md"))!, /\[\[(alpha|beta|gone)\]\]/);
+    assert.match((await memory.read("alpha.md"))!, /^title: "ALPHA"$[^]*Beta is two/m);
+    assert.doesNotMatch((await memory.read("_index.md"))!, /\[\[(both|beta|gone)\]\]/);
 
     await docs.write("a.md", "Nothing left.");
     await docs.write("b.md", "Gone too.");
     await dream([[
-      ({ text }) => [["read", { id: "a.md" }], ["archive_page", { page: idOf(text, "both") }], ["done", { document: "a.md" }]],
+      ({ text }) => [["read", { id: "a.md" }], ["archive_page", { page: idOf(text, "alpha") }], ["done", { document: "a.md" }]],
     ]]);
-    assert.deepEqual([await memory.read("both.md"), agent.told[0]![0]!.includes("- beta")], [null, false]);
-    assert.match((await memory.read("_archive/both.md"))!, /Beta is two/);
+    assert.deepEqual([await memory.read("alpha.md"), agent.told[0]![0]!.includes("- beta")], [null, false]);
+    assert.match((await memory.read("_archive/alpha.md"))!, /Beta is two/);
     // Put away is put away.
     await docs.write("a.md", "Alpha is one.");
     await docs.write("b.md", "Beside.");
-    await dream([[() => [["read", { id: "a.md" }], beside("both", one)], ({ answers }) => (refused(answers, 1, /put away or deleted/), [])]]);
+    await dream([[() => [["read", { id: "a.md" }], beside("alpha", one)], ({ answers }) => (refused(answers, 1, /put away or deleted/), [])]]);
   }));
 
   it("follows a document that was moved, and lets go of a deleted one", desk(async ({ root, docs, memory, agent, dream }) => {
@@ -414,6 +414,7 @@ describe("an Obsidian vault", () => {
     ]], { exclude: ["Private"] });
     // A note that takes the name of a page later: the page keeps it, and can still be written.
     await docs.write("ann-notes.md", "Ann likes tea.");
+    await docs.write("People/Ann.md", "Ann likes tea. Green tea.");
     await dream([[({ text }) => [["read", { id: "People/Ann.md" }], ["read", { id: "ann-notes.md" }], beside("ann-notes", cite("She likes tea.", "People/Ann.md", "Ann likes tea."), idOf(text, "ann-notes"))], ({ answers }) => (assert.equal(answers[2]!.refused, undefined, answers[2]!.text), [["done", { document: "ann-notes.md" }]])]], { exclude: ["Private"] });
     assert.match((await memory.read("ann-notes.md"))!, /She likes tea/);
   }));
