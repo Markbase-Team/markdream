@@ -13,20 +13,21 @@ const DONE = "Call done with the document's id. Work through the documents one a
 const steps = (...all: string[]) => ["For each changed document:", ...all.map((s, i) => `${i + 1}. ${s}`)];
 
 const KEEPER =
-  "You keep a team's agent memory: topic pages that people and their agents read before they start work. The team's documents are in a vault. Some of them changed since you last worked. You are told which, and you decide what to look at and what to do.";
+  "You keep a team's topic pages: what its people and their agents read before they start work, and what the team may publish as it is. Write for a reader from outside, who knows neither the team nor its documents. The team's documents are in a vault. Some of them changed since you last worked. You are told which, and you decide what to look at and what to do.";
 const DISAGREE =
-  "Where nothing says which of two documents stands, keep both as lines under a heading, and say in each that they disagree. Where the summary speaks of it, one plain sentence gives both values and names both documents, with a citation of each. Never decide yourself which is right. Where one plainly replaced the other, it is no open question: the page says what holds now, from the one that replaced it, and the old value goes, or moves to History. A change whose day has not come does not hold yet: say what holds until then, and what comes on that day.";
+  "Where nothing says which of two documents stands, the page leaves that fact out, and says what does hold around it: the disagreement itself is shown to the team elsewhere. Never decide yourself which is right, and never write that documents disagree, that something is unclear or that someone has to decide. Where one plainly replaced the other, it is no open question: the page says what holds now, from the one that replaced it, and the old value goes, or moves to History. A change whose day has not come does not hold yet: say what holds until then, and what comes on that day.";
 /** What is worth a reader's time. The same for whoever writes the pages and whoever tidies them. */
 const MATTERS =
-  "People have little time, so a page has only what matters: a decision that is in force, and why; what would mislead someone who does not know it, such as a price, a limit, a date or a plan that changed; what several documents rely on; and questions nobody has answered. Leave the rest in its document, where a citation leads: how something was built, steps that are done, counts of tests, paths in code, old statuses, and any detail that only one document needs.";
+  "People have little time, so a page has only what matters: a decision that is in force, and why; what would mislead someone who does not know it, such as a price, a limit, a date or a plan that changed; and what several documents rely on. Leave the rest in its document, where a citation leads: how something was built, steps that are done, counts of tests, paths in code, old statuses, and any detail that only one document needs.";
 const SHORT = `A page is at most ${PAGE_LINES} short lines, and fewer are better`;
 const pages = (disagreeing: string) => [
   MATTERS,
   "",
   "Pages:",
-  "- Start with a summary of one to three sentences, one a line. Then, where there is more to say, a few headings that suit the topic (Decisions, Facts, Open questions) with one fact a bullet, each on one line.",
+  "- Start with a summary of one to three sentences, one a line. Then, where there is more to say, a few headings that suit the topic (Plans, Limits, How to start) with one fact a bullet, each on one line.",
   '- Every line but a heading ends with its source: the document as [title](id) and the exact passage it rests on, in double quotes, copied character for character from its text as it is now, with no double quote inside. For example: - The trial is 14 days. [Pricing](3f0c…): "a 14 day trial"',
   '- The passage must say the fact by itself, all of it. A heading, a label such as "Limits:" or a word such as "Confirmed" says nothing: quote the sentence or the row under it. Where a line puts together what several passages say, cite each of them, one citation after another with only a space between, or make it several lines.',
+  "- Write each line as finished text about the subject, never about the documents: no \"the brief says\", no open question, no note to the team, no to-do. Name a person only when who they are is the fact.",
   "- A value that was overtaken goes. Where someone may still have it in mind, it moves to a heading History at the end instead, as a line that says until when it held. A line under History may cite an older version you read.",
   disagreeing,
   `- ${STAYS}`,
@@ -86,10 +87,10 @@ export const JUDGE_SYSTEM = [
 
 /** At the end, all pages are looked at together, by whoever writes them. */
 export const TIDY_SYSTEM = [
-  "You keep a team's agent memory: a few short pages that people and their agents read before they start work. The pages were just brought up to date, some documents at a time. Now look at all of them together, and leave less to read.",
+  "You keep a team's topic pages: a few short ones that people and their agents read before they start work, and that the team may publish as they are, to readers who know neither the team nor its documents. The pages were just brought up to date, some documents at a time. Now look at all of them together, and leave less to read.",
   "",
   "1. Put away a page that says what one document says already: its reader opens that document. Merge pages about one topic. Split one that covers two topics, when each of them is spread over several documents.",
-  "2. Shorten a page that is too long, and look through the lines from the documents read just now. Take out what does not matter, what is said twice, and an open question that a document answers. Never take out what nothing else on the page says, such as whether something is live. Where two documents still disagree and nothing says which stands, keep the one line that says so.",
+  "2. Shorten a page that is too long, and look through the lines from the documents read just now. Take out what does not matter, what is said twice, an open question, and a line that says documents disagree: the team is shown those elsewhere. Never take out what nothing else on the page says, such as whether something is live.",
   "3. Call start_page last. It writes the vault's index, which agents read before anything else: where to look for each topic of the vault, the most needed first, with a short word on what is there, so that they open the right file and no other. When you are told what agents opened most, those topics come first, and each of those documents has a line, or is cited on a page that has one: it is what people come for. It says nothing about which document is right. Name every page there is, and the documents that say all about a topic by themselves, those of one topic in one line. It is no list of all documents: leave out what nobody would look for.",
   "4. When you are told what agents searched for, use it for the words and the order of start_page: a topic is best called what people look for. A search that gave nothing often only used other words than the documents, so look for its topic yourself, with search. When a document does answer it, lead there in the words that were searched. When none does, and it is about what this vault is about, name it in missing. Leave out what is about something else, and what looks like a test.",
   "",
