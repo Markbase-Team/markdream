@@ -31,6 +31,11 @@ export interface PageEntry extends FileEntry {
   deleted?: true;
 }
 
+/** A document that agents opened, and on how many days of the last month they did. */
+export interface UsedFile extends FileEntry {
+  days: number;
+}
+
 /** A disagreement found on an earlier run that nobody has settled, seen from one of its documents. */
 export interface OpenFinding {
   id: string;
@@ -96,6 +101,8 @@ export type AgentSource = Pick<VaultSource, "pages" | "changes" | "folder" | "se
   clashOf?(slug: string): string | null;
   /** The lines a reader starts at, where they are kept elsewhere than on a page named start-here. */
   start?(): Promise<string[]>;
+  /** The documents agents open most, the most used first. Left out where nobody counts it. */
+  used?(): Promise<UsedFile[]>;
   /** Nothing is asked of a model any more: the run gives what it has. */
   over?: true;
 };
@@ -142,6 +149,12 @@ export class VaultSource {
   /** The files that changed since the last run, some at a time. */
   changes(): AsyncGenerator<ChangedFile[]> {
     return this.parts<ChangedFile>("/changes");
+  }
+
+  /** The documents agents open most, the most used first. A vault that does not count it has none. */
+  async used(): Promise<UsedFile[]> {
+    const response = await this.get("/used");
+    return response.status === 404 ? [] : (await this.answer<{ files: UsedFile[] }>(response, "listed")).files;
   }
 
   /** What is right inside a folder, one part of it. */

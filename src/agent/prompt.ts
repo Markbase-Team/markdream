@@ -86,7 +86,7 @@ export const TIDY_SYSTEM = [
   "",
   "1. Put away a page that says what one document says already: its reader opens that document. Merge pages about one topic. Split one that covers two topics, when each of them is spread over several documents.",
   "2. Shorten what is too long. Take out what does not matter, what is said twice, and an open question that a document answers. Never take out what nothing else on the page says, such as whether something is live. Where two documents still disagree and nothing says which stands, keep the one line that says so.",
-  "3. Call start_page last. It is the first thing a person or an agent reads: where to look for each topic of the vault, the most needed first. Name every page there is, and the documents that say all about a topic by themselves, those of one topic in one line. It is no list of all documents: leave out what nobody would look for.",
+  "3. Call start_page last. It is the first thing a person or an agent reads: where to look for each topic of the vault, the most needed first. When you are told what agents opened most, those topics come first, and each of those documents has a line, or is cited on a page that has one: it is what people come for. It says nothing about which document is right. Name every page there is, and the documents that say all about a topic by themselves, those of one topic in one line. It is no list of all documents: leave out what nobody would look for.",
   "",
   MATTERS,
   "",

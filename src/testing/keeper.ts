@@ -28,6 +28,8 @@ export class Keeper {
   readonly handed: object[] = [];
   doneStatus = 200;
   saving = 0;
+  /** Documents that agents opened, and on how many days. Null: it does not count that. */
+  used: Map<string, number> | null = null;
   /** Pages whose file is in the trash. */
   readonly trashed = new Set<string>();
   private readonly server = createServer((request, response) => {
@@ -62,6 +64,7 @@ export class Keeper {
       return;
     }
     if (pathname === "/api/pages") return answer(200, { files: [...this.pages.keys()].map((id) => ({ ...entry(id), ...(this.trashed.has(id) && { deleted: true }) })), next: null });
+    if (pathname === "/api/used") return this.used ? answer(200, { files: [...this.used].map(([id, days]) => ({ ...entry(id), days })) }) : answer(404);
     if (pathname === "/api/changes") {
       const from = this.changed.findIndex((f) => f.id === searchParams.get("after")) + 1;
       const files = this.changed.slice(from, from + 24).map(({ id, state }) => (state ? { id, kind: "document", state } : { ...entry(id), state: "changed" }));

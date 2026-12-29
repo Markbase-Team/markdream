@@ -579,6 +579,21 @@ describe("the agent", () => {
       assert.equal(r.result.endedBy, null);
     });
 
+    it("tells what agents opened most, without what is out of date as a whole", async () => {
+      doc("d1", "Seats: 5.");
+      doc("d2", "Old.");
+      doc("d3", "New.");
+      t.keeper.used = new Map([["d2", 9], ["d1", 4]]);
+      agent.scripts = [[() => [["read", { id: "d2" }], ["read", { id: "d3" }]], () => [["replaced", { document: "d2", by: "d3", by_quote: "New.", reason: "D3 replaced D2." }], ...["d1", "d2", "d3"].map((document): Ask => ["done", { document }])]]];
+      agent.tidies = [[({ text }) => {
+        assert.match(text, /What agents opened most, on how many days of the last month:\n- \[D1\]\(d1\): 4 days\n/);
+        return [];
+      }]];
+      await run();
+      assert.equal(agent.toldToTidy.length, 1);
+      assert.equal(t.keeper.asked.filter((a) => a === "/api/used").length, 1);
+    });
+
     it("does by rule what needs no model when the money is spent, and asks nothing when nothing changed", async () => {
       startOf("Nothing to see.");
       t.keeper.pages.set("p1", { title: "One", text: cited(1) });

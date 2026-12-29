@@ -340,10 +340,13 @@ export class VaultAgent {
     const old: string[] = [];
     for (const p of live) for (const [line, now] of await this.overtakenOn(await this.textOfPage(p.id))) old.push(`${p.slug}: ${line}${now ? `\n  What holds now: ${now}` : ""}`);
     const start = await this.lastStart();
+    const gone = new Set(this.work.replaced.map((r) => r.docId));
+    const used = ((await this.o.source.used?.()) ?? []).filter((f) => !gone.has(f.id));
     return [
       `Today is ${this.today}.`,
       `Pages (name | title | id | how long, and from what):\n${pages.join("\n") || "(none)"}`,
       `Documents read just now:\n${this.work.read.slice(0, DOCS_NAMED).map((d) => `- ${docLink(d.id, d.title)}`).join("\n")}`,
+      ...(used.length ? [`What agents opened most, on how many days of the last month:\n${used.map((f) => `- ${docLink(f.id, f.title)}: ${f.days} days`).join("\n")}`] : []),
       ...(this.work.replaced.length ? [`Out of date as a whole, so lead nobody there:\n${this.work.replaced.map((r) => `- ${r.docId}: ${r.reason}`).join("\n")}`] : []),
       ...(old.length ? [`These lines rest on passages that are out of date. Say what holds now instead, in one plain line where the old one stood, from the document that says it:\n${old.slice(0, OLD_NAMED).map((l) => `- ${l}`).join("\n")}`] : []),
       ...(start.length ? [`Where to look, as it was:\n${start.join("\n")}`] : []),
