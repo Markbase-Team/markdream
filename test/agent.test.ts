@@ -638,11 +638,15 @@ describe("the agent", () => {
     doc("d2", "Dreams are on.\n\nMail us.");
     doc("d3", "All of this is old.");
     doc("d4", "The plan is over.");
+    // The words that took their place are gone again, so nothing takes it now.
+    t.keeper.documents.set("d5", { title: "D5", text: "Was." });
+    t.keeper.findings.set("d5", [{ id: "f5", reason: "Gone.", quote: "Was.", other: { id: "d2", quote: "No more." }, newer: "other" }]);
     t.keeper.findings.set("d4", [{ id: "f4", reason: "It ended.", quote: "The plan is over.", other: { id: "d2", quote: "Dreams are on." }, newer: "other" }]);
     const hold = 'Dreams wait. [D1](d1): "on hold"';
     const now = 'Mail us. [D2](d2): "Mail us."';
-    t.keeper.pages.set("p1", { title: "Old", text: `${hold}\n- Old. [D3](d3): "All of this is old."\n- Over. [D4](d4): "The plan is over."` });
-    t.keeper.pages.set("p2", { title: "Persons", text: `Ask Sam.\n\n## Plans\n\n- Over. [D4](d4): "The plan is over."` });
+    t.keeper.pages.set("p1", { title: "Old", text: `- Old. [D3](d3): "All of this is old."` });
+    t.keeper.pages.set("p2", { title: "Persons", text: `Ask Sam.\n\n## Plans\n\n- Over. [D4](d4): "The plan is over."\n- Over. [D4](d4): "plan is over."` });
+    t.keeper.pages.set("p3", { title: "Holds", text: `${hold}\n- Gone. [D5](d5): "Was."` });
     const both = 'Dreams changed. [D1](d1): "on hold" [D2](d2): "Dreams are on."';
     const body = [hold, "", "## Facts", "", "- Free. [D1](d1): \"The key is free.\"", `- ${now}`, `- ${both}`, "", "## News", "", "### Dreams", "", `- ${hold}`, "", "See also: [[persons]]", "", "## History", "", `- Until today: ${hold}`];
     const later: Ask = ["report", { a: "d1", b: "d2", verdict: "a_outdated", a_quote: "The key is free.", b_quote: "Mail us.", reason: "Not yet.", from: "2027-01-01" }];
@@ -663,9 +667,11 @@ describe("the agent", () => {
     assert.match(agent.toldToTidy[0]![0]!, /These lines rest on passages that are out of date\.[^]*- dreams: Dreams wait\./);
     const text = (slug: string) => live(r).find((p) => p.slug === slug)!.text;
     assert.equal(text("dreams"), [...body.slice(2, 7), "", "See also: [[persons]]", "", ...body.slice(-3)].join("\n"));
-    assert.equal(text("persons"), "Ask Sam.");
-    // Nothing is left of the first.
-    assert.deepEqual(r.result.pages.filter((p) => p.status === "archived").map((p) => p.id), ["p1"]);
+    // What holds now takes the place of what does not, once.
+    assert.equal(text("persons"), 'Ask Sam.\n\n## Plans\n\n- It ended. [D2](d2): "Dreams are on."');
+    assert.match(agent.toldToTidy[0]![0]!, /- persons: - Over\.[^\n]*\n  What holds now: It ended\. \[D2\]\(d2\): "Dreams are on\."/);
+    // Nothing is left of the first, and what is left of the last is in one document.
+    assert.deepEqual(r.result.pages.filter((p) => p.status === "archived").map((p) => p.id).sort(), ["p1", "p3"]);
   });
 
   it("says once that a whole document is out of date, and nothing of its passages", async () => {
