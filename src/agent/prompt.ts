@@ -18,7 +18,7 @@ const DISAGREE =
   "Where nothing says which of two documents stands, keep both as lines under a heading, and say in each that they disagree. Where the summary speaks of it, one plain sentence gives both values and names both documents, with a citation of each. Never decide yourself which is right. Where one plainly replaced the other, it is no open question: the page says what holds now, from the one that replaced it, and the old value goes, or moves to History. A change whose day has not come does not hold yet: say what holds until then, and what comes on that day.";
 /** What is worth a reader's time. The same for whoever writes the pages and whoever tidies them. */
 const MATTERS =
-  "People have little time, so a page has only what matters: a decision that is in force, and why; what would mislead someone who does not know it, such as a price, a limit, a date or a plan that changed; what several documents rely on; and questions nobody has answered, unless they were reported as a disagreement, which a person is asked anyway. Leave the rest in its document, where a citation leads: how something was built, steps that are done, counts of tests, paths in code, old statuses, and any detail that only one document needs.";
+  "People have little time, so a page has only what matters: a decision that is in force, and why; what would mislead someone who does not know it, such as a price, a limit, a date or a plan that changed; what several documents rely on; and questions nobody has answered. Leave the rest in its document, where a citation leads: how something was built, steps that are done, counts of tests, paths in code, old statuses, and any detail that only one document needs.";
 const SHORT = `A page is at most ${PAGE_LINES} short lines, and fewer are better`;
 const pages = (disagreeing: string) => [
   MATTERS,
@@ -85,7 +85,7 @@ export const TIDY_SYSTEM = [
   "You keep a team's agent memory: a few short pages that people and their agents read before they start work. The pages were just brought up to date, some documents at a time. Now look at all of them together, and leave less to read.",
   "",
   "1. Put away a page that says what one document says already: its reader opens that document. Merge pages about one topic. Split one that covers two topics, when each of them is spread over several documents.",
-  "2. Shorten what is too long. Take out what does not matter, what is said twice, and an open question that a document answers.",
+  "2. Shorten what is too long. Take out what does not matter, what is said twice, and an open question that a document answers. Never take out what nothing else on the page says, such as whether something is live. Where two documents still disagree and nothing says which stands, keep the one line that says so.",
   "3. Call start_page last. It is the first thing a person or an agent reads: where to look for each topic of the vault, the most needed first. Name every page there is, and the documents that say all about a topic by themselves, those of one topic in one line. It is no list of all documents: leave out what nobody would look for.",
   "",
   MATTERS,

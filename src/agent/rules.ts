@@ -87,9 +87,17 @@ export function overtakenLines(body: string, isOld: (c: Citation) => boolean): s
   return currentLines(body).filter((l) => citationsOf(l).length > 0 && citationsOf(l).every(isOld)).map(lineKey);
 }
 
-/** A page without some of its lines, and without the headings that are left with nothing under them. */
-export function without(body: string, gone: ReadonlySet<string>): string {
-  const lines = linesOf(withoutNotes(body)).filter((l) => !gone.has(lineKey(l)));
+/** A page with other words for some of its lines, or none, and without the headings that are left with nothing under them. */
+export function rewritten(body: string, instead: ReadonlyMap<string, string | null>): string {
+  const said = lineKeys(body);
+  const lines = linesOf(withoutNotes(body)).flatMap((line) => {
+    const next = instead.get(lineKey(line));
+    if (next === undefined) return [line];
+    // Several lines may have rested on one thing.
+    if (next === null || said.has(next)) return [];
+    said.add(next);
+    return [/^\s*(?:[-*]\s+)?/.exec(line)![0] + next];
+  });
   const kept: string[] = [];
   // From the end: a heading stays when it is above something that is said, or above a heading of a lower level that is.
   let level = 0;

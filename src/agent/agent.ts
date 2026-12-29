@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { isUpcoming, notAccepted, oneCorrectionEach, overlap, parseCompare, withAcceptance, type CheckDoc } from "../check/prompts.ts";
 import { anchorOf, isUnaccepted, looseAnchorOf, passagesOf } from "../anchor.ts";
-import { citationsOf, linkOf, markPage, type Citation } from "../dream/page.ts";
+import { citationsOf, currentLines, linkOf, markPage, type Citation } from "../dream/page.ts";
 import { slugOf } from "../dream/prompts.ts";
 import { findingOf, replacedFinding, type Replaced } from "../findings.ts";
 import type { JsonObject } from "../json.ts";
@@ -13,7 +13,7 @@ import { schemaProblem } from "../schema.ts";
 import { SourceRefusal, type FileEntry, type AgentSource, type OpenFinding, type PageEntry, type SourceFile } from "../sources/vault.ts";
 import type { Disagreement, Finding } from "../types.ts";
 import { AGENT_SYSTEM, FIND_SYSTEM, FIND_TOOLS, JUDGE_SYSTEM, JUDGE_TOOLS, PAGES_SYSTEM, PAGES_TOOLS, TIDY_SYSTEM, TIDY_TOOLS, TOOLS } from "./prompt.ts";
-import { docLink, docsIn, growsTooLong, isTooLong, lostWithout, lostWithoutPerson, pageLinksOf, overtakenLines, PAGE_LINES, problemsOf, relinked, sourcesOf, staleLines, startNow, startProblem, uncitedLines, without, withoutNotes, type CitedTexts, type LeadsTo } from "./rules.ts";
+import { docLink, docsIn, growsTooLong, isTooLong, lostWithout, lostWithoutPerson, pageLinksOf, overtakenLines, PAGE_LINES, problemsOf, relinked, sourcesOf, staleLines, startNow, startProblem, uncitedLines, rewritten, withoutNotes, type CitedTexts, type LeadsTo } from "./rules.ts";
 
 // The dream as an agent. It is told which documents changed, looks at what it
 // chooses, and writes its pages and what it found into the run. It changes
@@ -109,6 +109,8 @@ const CLOSEST = 8;
 const AROUND = 700;
 /** Documents of this run named when the pages are tidied. */
 const DOCS_NAMED = 200;
+/** Lines that are out of date named then. */
+const OLD_NAMED = 40;
 /** The page a reader starts at, for the vaults that keep it as one. Code writes it, so the model has no page of this name. */
 export const START_SLUG = "start-here";
 /** And the heading its lines are under. What is above it is the vault's own. */
@@ -223,6 +225,13 @@ function foundLines(d: Disagreement, today: string): string {
   return [`${d.how} ${verdict}`, ...d.sides.map((s) => `- ${s.docId}${stands[s.role]}: ${JSON.stringify(s.anchor.exact)}`)].join("\n");
 }
 
+/** A line that says what replaced a passage, in the words of whoever found it. */
+function nowLine(reason: string, docId: string, title: string, passage: string): string {
+  // A citation has no double quote and no line break inside.
+  const quote = passage.split(/["\n]/).map((s) => s.trim()).reduce((a, b) => (b.length > a.length ? b : a));
+  return `${reason.replace(/\s+/g, " ").trim()} ${docLink(docId, title)}: "${quote}"`;
+}
+
 /** What is known of an open one: whether one document replaced the other, which leaves nothing open but its correction. */
 const ruledOn = ({ newer }: OpenFinding) => (newer ? ` One replaced the other, so this is no open question: ${newer === "this" ? "this document holds now, and the other one is" : "the other one holds now, and this document is"} out of date.` : "");
 
@@ -335,40 +344,52 @@ export class VaultAgent {
       pages.push(`- ${p.slug} | ${p.title} | ${p.id} | ${linesOf(text).filter((l) => l.trim()).length} lines${isTooLong(text) ? ", too long" : ""}, from ${sources.length} documents${most}`);
     }
     const old: string[] = [];
-    for (const p of live) for (const line of await this.overtakenOn(await this.textOfPage(p.id))) old.push(`${p.slug}: ${line}`);
+    for (const p of live) for (const [line, now] of await this.overtakenOn(await this.textOfPage(p.id))) old.push(`${p.slug}: ${line}${now ? `\n  What holds now: ${now}` : ""}`);
     const start = await this.lastStart();
     return [
       `Today is ${this.today}.`,
       `Pages (name | title | id | how long, and from what):\n${pages.join("\n") || "(none)"}`,
       `Documents read just now:\n${this.work.read.slice(0, DOCS_NAMED).map((d) => `- ${docLink(d.id, d.title)}`).join("\n")}`,
       ...(this.work.replaced.length ? [`Out of date as a whole, so lead nobody there:\n${this.work.replaced.map((r) => `- ${r.docId}: ${r.reason}`).join("\n")}`] : []),
-      ...(old.length ? [`These lines rest on passages that are out of date. Say what holds now instead, from the document that says it. What is left of them goes when you are done:\n${some(old, 40)}`] : []),
+      ...(old.length ? [`These lines rest on passages that are out of date. Say what holds now instead, in one plain line where the old one stood, from the document that says it:\n${old.slice(0, OLD_NAMED).map((l) => `- ${l}`).join("\n")}`] : []),
       ...(start.length ? [`Where to look, as it was:\n${start.join("\n")}`] : []),
     ].join("\n\n");
   }
 
-  /** The lines of a page that rest on what was found to be out of date, in this run or before it: a passage, or all of a document. */
-  private async overtakenOn(text: string): Promise<string[]> {
-    const old = new Map<string, string[] | "all">();
-    const add = (id: string, quotes: readonly string[]) => void (old.get(id) !== "all" && old.set(id, [...(old.get(id) ?? []), ...quotes]));
+  /** The lines of a page that rest on what was found to be out of date, in this run or before it, each with the line that says what holds now. Of a whole document that was replaced there is none. */
+  private async overtakenOn(text: string): Promise<Map<string, string | null>> {
+    const old = new Map<string, { passage: string; now: string | null }[]>();
+    const whole = new Set<string>();
+    const add = (id: string, passage: string, now: string | null) => void old.set(id, [...(old.get(id) ?? []), { passage, now }]);
     for (const id of new Set(citationsOf(text).map((c) => c.docId))) {
-      if (await this.isReplaced(id)) old.set(id, "all");
-      add(id, (await this.openOn(id)).flatMap((f) => (f.newer === "other" ? [f.quote] : [])));
+      if (await this.isReplaced(id)) whole.add(id);
+      for (const f of await this.openOn(id)) {
+        if (f.newer !== "other" || !f.quote) continue;
+        const other = await this.fileOf(f.other.id);
+        add(id, f.quote, other && anchorOf(other.text, f.other.quote) && nowLine(f.reason, other.id, other.title, f.other.quote));
+      }
     }
-    for (const d of this.work.found) if (!isUpcoming(d, this.today)) for (const s of d.sides) if (s.role === "outdated") add(s.docId, passagesOf(s).map((p) => p.exact));
-    return overtakenLines(text, ({ docId, quote }: Citation) => {
-      const passages = old.get(docId);
-      return passages === "all" || !!passages?.some((p) => anchorOf(p, quote));
-    });
+    for (const d of this.work.found) {
+      const [stale, cause] = [d.sides.find((s) => s.role === "outdated"), d.sides.find((s) => s.role === "cause")];
+      if (stale && cause && !isUpcoming(d, this.today)) for (const p of passagesOf(stale)) add(stale.docId, p.exact, nowLine(d.how, cause.docId, cause.title, cause.anchor.exact));
+    }
+    const said = citationsOf(currentLines(text).join("\n"));
+    const onIt = ({ docId, quote }: Citation) => old.get(docId)?.find((o) => anchorOf(o.passage, quote));
+    return new Map(overtakenLines(text, (c) => whole.has(c.docId) || !!onIt(c)).map((line) => {
+      const now = citationsOf(line).flatMap((c) => onIt(c)?.now ?? [])[0] ?? null;
+      // The page may say it already, in better words.
+      const [cite] = now === null ? [] : citationsOf(now);
+      return [line, cite && !said.some((c) => c.docId === cite.docId && (anchorOf(cite.quote, c.quote) ?? anchorOf(c.quote, cite.quote))) ? now : null];
+    }));
   }
 
   /** What holds whatever the model did: no page says what is out of date, one that says only what one document says goes, and no link leads to a page that is gone. */
   private async tidyByRule(): Promise<void> {
     for (const { id, slug, title } of this.livePages()) {
       const text = await this.textOfPage(id);
-      const gone = new Set(await this.overtakenOn(text));
-      if (gone.size === 0) continue;
-      const left = without(text, gone);
+      const old = await this.overtakenOn(text);
+      if (old.size === 0) continue;
+      const left = rewritten(text, old);
       if (sourcesOf(left).length === 0 && uncitedLines(left).length === 0) this.drop(id, null);
       else await this.savedAs(id, slug, title, left);
     }
@@ -806,7 +827,7 @@ export class VaultAgent {
     else this.work.pages[id] = { id, status: "live", slug, title, text, ...(base === undefined ? {} : { base }) };
     await this.keep();
     const stale = staleLines(body, textsOf);
-    const old = await this.overtakenOn(body);
+    const old = [...(await this.overtakenOn(body)).keys()];
     return `Saved: page ${id}, name ${slug}.${stale.length ? `\nThe documents do not say this any more. Correct these lines, or move them to History:\n${some(stale, 10)}` : ""}${old.length ? `\nThese lines rest on passages that were found to be out of date. Say what holds now, or move them to History:\n${some(old, 10)}` : ""}${others ? "\nIt links to no other page. If one is related, end this page with See also: [[its name]], and add this page to that one's line." : ""}`;
   }
 
