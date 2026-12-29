@@ -82,6 +82,27 @@ export function staleLines(body: string, textsOf: TextsOf): string[] {
   return currentLines(body).filter((l) => citationsOf(l).some((c) => !says(textsOf(c.docId).now, c))).map(lineKey);
 }
 
+/** The lines a page says now that rest only on passages found to be out of date. */
+export function overtakenLines(body: string, isOld: (c: Citation) => boolean): string[] {
+  return currentLines(body).filter((l) => citationsOf(l).length > 0 && citationsOf(l).every(isOld)).map(lineKey);
+}
+
+/** A page without some of its lines, and without the headings that are left with nothing under them. */
+export function without(body: string, gone: ReadonlySet<string>): string {
+  const lines = linesOf(withoutNotes(body)).filter((l) => !gone.has(lineKey(l)));
+  const kept: string[] = [];
+  // From the end: a heading stays when it is above something that is said, or above a heading of a lower level that is.
+  let level = 0;
+  for (const line of lines.reverse()) {
+    const depth = /^(#{1,6})\s/.exec(line)?.[1]!.length;
+    if (depth !== undefined && depth >= level) continue;
+    if (depth !== undefined) level = depth;
+    else if (line.trim() && !isLinks(lineKey(line))) level = 7;
+    kept.unshift(line);
+  }
+  return kept.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+}
+
 /** What of a page would be lost if it went and only `into` stayed: passages that still hold, and a person's lines. */
 export function lostWithout(body: string, into: string, textsOf: TextsOf): string[] {
   const cited = new Set(citationsOf(into).map((c) => JSON.stringify([c.docId, c.quote])));

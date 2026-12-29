@@ -73,7 +73,7 @@ describe("the agent on a folder", () => {
     await docs.write("team/our pricing.md", PRICES);
     await docs.write("faq.md", FAQ);
     await docs.write("empty.md", "\n");
-    const r = await dream([filing(page("trial", `${cite("The trial is 14 days.", "team/our%20pricing.md", "14 days")}\n${cite("It was 30.", "faq.md", "30 days")}`), DISAGREE)]);
+    const r = await dream([filing(page("trial", `${cite("The trial is 14 days.", "team/our%20pricing.md", "14 days")}\n${cite("There is a FAQ.", "faq.md", "FAQ")}`), DISAGREE)]);
     assert.deepEqual([[...r.done].sort(), r.failed, r.endedBy, r.live, r.open, r.left], [["faq.md", "team/our pricing.md"], [], null, 1, 1, []]);
     assert.match(agent.told[0]![0]!, /Document "Pricing", id team\/our pricing\.md, at team\/our pricing\.md/);
     const written = (await memory.read("trial.md"))!;
@@ -261,7 +261,7 @@ describe("the agent on a folder", () => {
     await docs.write("team/our pricing.md", PRICES);
     await docs.write("faq.md", FAQ);
     await docs.write("old.md", "Old news.");
-    await dream([filing(page("trial", `${cite("14 days.", "team/our%20pricing.md", "14 days")}\n${cite("It was 30.", "faq.md", "30 days")}`), DISAGREE)]);
+    await dream([filing(page("trial", `${cite("14 days.", "team/our%20pricing.md", "14 days")}\n${cite("There is a FAQ.", "faq.md", "FAQ")}`), DISAGREE)]);
     await docs.write("x/keep.md", "");
     await rename(join(root, "team/our pricing.md"), join(root, "x/prices (new).md"));
     await docs.remove("old.md");
@@ -280,7 +280,7 @@ describe("the agent on a folder", () => {
     await docs.write("b.md", "Bees.");
     await docs.write("c.md", "Seas.");
     const secret = cite("Owl.", "secret.md", "The code word is owl.");
-    await dream([filing(page("words", `## Words\n\n${secret}\n${cite("Bees.", "b.md", "Bees.")}\n${cite("Seas.", "c.md", "Seas.")}`), page("put", `${secret}\n${cite("Bees.", "b.md", "Bees.")}`), ["report", { ...DISAGREE[1], a: "secret.md", b: "faq.md", a_quote: "The code word is owl.", b_quote: "The code word is cat.", a_correction: "" }])]);
+    await dream([filing(page("words", `## Words\n\n${secret}\n${cite("Bees.", "b.md", "Bees.")}\n${cite("Seas.", "c.md", "Seas.")}`), page("put", `${secret}\n${cite("Bees.", "b.md", "Bees.")}`), ["report", { ...DISAGREE[1], a: "faq.md", b: "secret.md", a_quote: "The code word is cat.", b_quote: "The code word is owl.", a_correction: "" }])]);
     await memory.write("_archive/put.md", (await memory.read("put.md"))!);
     await memory.write("_archive/bees.md", "Bees.");
     await memory.write("owl.md", `---\ntitle: OWL\n---\n\n## Owls\n\n${secret}\n`);
