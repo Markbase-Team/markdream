@@ -175,7 +175,7 @@ export class Check {
 
     // A pair with a failed or waiting document is kept, so its other side is read again; it is not reported until it is.
     for (const [key, pair] of Object.entries(state.pairs)) {
-      if (isCurrent(pair)) for (const d of pair.disagreements) (isUpcoming(d, today.slice(0, 10)) ? result.upcoming : result.disagreements).push(withAcceptance(d, docs, today.slice(0, 10)));
+      if (isCurrent(pair)) for (const d of pair.disagreements) (isUpcoming(d, today.slice(0, 10)) ? result.upcoming : result.disagreements).push(withAcceptance(d, docs));
       else if (pair.docs.every((id) => state.docs[id] === hashes.get(id))) delete state.pairs[key];
     }
     result.disagreements = oneCorrectionEach(result.disagreements);

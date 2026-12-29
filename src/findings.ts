@@ -1,5 +1,5 @@
 import { passagesOf } from "./anchor.ts";
-import type { Disagreement, DisagreementSide, Finding, FindingPlace, FindingTarget } from "./types.ts";
+import type { Disagreement, DisagreementSide, Finding, FindingPlace, FindingTarget, TextAnchor } from "./types.ts";
 
 // One list of findings, from whatever found them: the whole-document check,
 // lint, and the dream's own tidying.
@@ -28,3 +28,23 @@ export function findingOf(d: Disagreement, today: string): Finding {
     evidence,
   };
 }
+
+/** A whole document that another one replaced. */
+export interface Replaced {
+  id: string;
+  docId: string;
+  title: string;
+  /** The one that holds now, with the passage that shows it best. */
+  by: { docId: string; title: string; anchor: TextAnchor };
+  reason: string;
+}
+
+/** It, as a finding: the target is all of the document. */
+export const replacedFinding = ({ id, docId, title, by, reason }: Replaced): Finding => ({
+  id,
+  kind: "outdated",
+  action: "change",
+  reason,
+  targets: [{ in: "document", id: docId, title, anchor: null }],
+  evidence: [{ in: "document", id: by.docId, title: by.title, anchor: by.anchor }],
+});

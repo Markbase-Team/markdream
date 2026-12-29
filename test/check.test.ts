@@ -292,19 +292,12 @@ describe("a change nobody has accepted", () => {
   const a = doc("a", "A", "The discount is 20%.");
   const read = (b: CheckDoc, older: CheckDoc = a) => {
     const [found] = parseCompare({ pairs: [{ findings: [{ verdict: "a_outdated", a_quote: "The discount is 20%.", b_quote: "The discount is 15%.", reason: "Changed.", a_correction: "The discount is 15%." }] }] }, older, b);
-    return withAcceptance(found!, new Map([older, b].map((d) => [d.id, d])), "2026-12-24");
+    return withAcceptance(found!, new Map([older, b].map((d) => [d.id, d])));
   };
 
-  it("does not make another document outdated: a person has to choose", () => {
+  it("stands over an older document all the same, and says that it waits", () => {
     const d = read(doc("b", "B", "The discount is 15%.", "The discount is 20%."));
-    assert.deepEqual([d.kind, d.how, d.sides.map((s) => [s.role, s.unaccepted, s.correction])], ["conflict", "Changed. What B says is not accepted yet.", [["side", undefined, "The discount is 15%."], ["side", true, undefined]]]);
-  });
-
-  it("waits for its day like any other", () => {
-    const b = doc("b", "B", "The discount is 15%.", "");
-    const d = { ...read({ ...b, acceptedText: b.text }), from: "2027-01-01" };
-    const kinds = ["2026-12-31", "2027-01-01"].map((today) => withAcceptance(d, new Map([a, b].map((x) => [x.id, x])), today).kind);
-    assert.deepEqual(kinds, ["outdated", "conflict"]);
+    assert.deepEqual([d.kind, d.how, d.sides.map((s) => [s.role, s.unaccepted, s.correction])], ["outdated", "Changed. What B says is not accepted yet.", [["outdated", undefined, "The discount is 15%."], ["cause", true, undefined]]]);
   });
 
   it("can itself be out of date, and an accepted one says nothing", () => {

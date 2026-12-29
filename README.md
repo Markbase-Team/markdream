@@ -50,7 +50,9 @@ npm run markdream -- ~/Notes --exclude Private --limit 5
 
 - **It cannot change your documents.** It has no tool for that. Everything it writes goes to the memory folder.
 - **A limit you set.** `--limit` is the most dollars one run may spend, 5 when you give none. What it does not get to waits for the next run. Stop it with Ctrl+C and it finishes the document it is on, and saves what it has.
-- **`_findings.md`** lists where documents disagree, with both passages and what the wrong one should say. Correct the document, and the entry goes at the next run.
+- **Few pages, and short ones.** A page is made only for a topic that is spread over several documents, and holds at most 40 lines: decisions in force and why, what would mislead someone who missed a change, and what several documents rely on. Where one document says it all, the index leads there. At the end of a run all pages are looked at together, to merge, shorten and put away.
+- **`_findings.md`** lists where documents disagree, with both passages and what the wrong one should say. Correct the document, and the entry goes at the next run. A document that another one replaced is listed once, as a whole, and not passage by passage.
+- **The newer decision stands,** even when it is in a change nobody has accepted yet: the finding then says so.
 - **`--exclude <path>`** keeps it from reading a folder or a file. Exclude one it has read before, and what it said is taken out of memory too, without asking a model.
 - **Moved files keep their place.** Rename or move a document and the pages that cite it are pointed at its new path.
 - **Your edits stay.** It never drops a line you wrote on a page, and never makes a page again that you deleted. Pages that were merged or put away are in `_archive/`.
@@ -138,7 +140,7 @@ It asks with `Authorization: Bearer <key>`. A list gives `next`, which is `null`
 | Call | Answer |
 |---|---|
 | `GET {url}/files` | `{files, next}`: every document and dream page it may read. A file is `{id, kind, title, path, opens, updatedAt}`: `kind` is `document` or `page`, a page's `id` is the one the dream gave it, and `opens` is how its text begins |
-| `GET {url}/files/:id` | `{id, kind, title, text, acceptedText?, version, updatedAt, findings?}`. `410`: a person deleted it, and what it said moves to History. `403` or `404`: it may not be read |
+| `GET {url}/files/:id` | `{id, kind, title, text, acceptedText?, version, updatedAt, findings?, holds?}`. `holds`: a person said it is not out of date as a whole. `410`: a person deleted it, and what it said moves to History. `403` or `404`: it may not be read |
 | `GET {url}/files/:id?version=` | The same file with the text it had at that version |
 
 An agent also asks these:

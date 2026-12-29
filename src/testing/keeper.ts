@@ -9,7 +9,7 @@ export const KEY = "key-for-this-run";
 const PART = 2;
 /** A vault kept by someone else, who serves it to a run. */
 export class Keeper {
-  readonly documents = new Map<string, { title: string; text: string; acceptedText?: string }>();
+  readonly documents = new Map<string, { title: string; text: string; acceptedText?: string; holds?: true }>();
   readonly deleted = new Set<string>();
   readonly pages = new Map<string, { title: string; text: string }>();
   readonly old = new Map<string, string>();

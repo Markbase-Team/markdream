@@ -26,6 +26,7 @@ describe("the agent", () => {
     agent = new ScriptedAgent();
     files = new MapMemory();
     const keeper = new Keeper();
+    keeper.documents.set("d8", { title: "D8", text: "As said." });
     t = { keeper, url: await keeper.open() };
   });
   afterEach(() => t.keeper.close());
@@ -47,6 +48,8 @@ describe("the agent", () => {
     t.keeper.documents.set(id, { title: id.toUpperCase(), text, ...(acceptedText === undefined ? {} : { acceptedText }) });
     t.keeper.changed.push({ id });
   };
+  /** What another document says of it: no page is made of one alone. */
+  const TOO = '\nToo. [D8](d8): "As said."';
   const live = (r: AgentRun) => r.result.pages.filter((p): p is Extract<AgentPage, { status: "live" }> => p.status === "live");
   const refusal = (answers: readonly ToolAnswer[], at = 0) => {
     assert.equal(answers[at]!.refused, true, answers[at]!.text);
@@ -62,19 +65,19 @@ describe("the agent", () => {
       ({ answers }) => {
         assert.match(answers[0]!.text, /Cite it as \[D1\]\(d1\)\.\n\nThe trial is 14 days\./);
         assert.match(answers[1]!.text, /document "D1", id d1, at Knowledge\/D1\.md/);
-        return [["write_page", { slug: "Free Trial", title: "Trial", text: '# Trial\n\nIt is 14 days. [D1](d1): "The trial is 14 days."' }]];
+        return [["write_page", { slug: "Free Trial", title: "Trial", text: `# Trial\n\nIt is 14 days. [D1](d1): "The trial is 14 days."${TOO}` }]];
       },
       () => [["done", { document: "d1" }]],
     ]];
     const progress: number[][] = [];
     const r = await run(5, (done, total) => void progress.push([done, total]));
     const [page] = live(r);
-    assert.deepEqual({ ...page, id: "" }, { id: "", status: "live", slug: "free-trial", title: "Trial", text: 'It is 14 days. [D1](d1): "The trial is 14 days."' });
+    assert.deepEqual({ ...page, id: "" }, { id: "", status: "live", slug: "free-trial", title: "Trial", text: `It is 14 days. [D1](d1): "The trial is 14 days."${TOO}` });
     assert.deepEqual([...r.result.done].sort(), ["d1", "p0", "secret"]);
     assert.deepEqual([r.result.failed, r.result.settled, r.result.findings, r.result.endedBy], [[], [], [], null]);
     assert.equal(r.cost, 0.03);
     assert.deepEqual(progress.at(-1), [3, 3]);
-    assert.equal(agent.closed, 1);
+    assert.equal(agent.closed, 2);
     // It is told what is there, and never what it may not read.
     assert.match(agent.told[0]![0]!, /- edited \| Edited \| p0/);
     assert.doesNotMatch(agent.told.flat().join(), /secret/);
@@ -87,7 +90,7 @@ describe("the agent", () => {
 
   it("takes a line of links without a citation, and says when a new page has none", async () => {
     doc("d1", "The trial is 14 days.");
-    const line = 'The trial is 14 days. [D1](d1): "14 days"';
+    const line = `The trial is 14 days. [D1](d1): "14 days"${TOO}`;
     const write = (slug: string, text: string): Ask => ["write_page", { slug, title: slug, text }];
     agent.scripts = [[
       () => [["read", { id: "d1" }], write("trial", line), write("prices", line), write("plans", `${line}\n\nSee also: [[trial]], [[prices]]`), write("seats", `${line}\n\n- See [[trial]] for the 30 days`)],
@@ -179,7 +182,7 @@ describe("the agent", () => {
   it("says by itself what nobody has accepted yet", async () => {
     doc("d1", "The trial is 14 days.\n\nSeats: 5.", "The trial is 30 days.\n\nSeats: 5.");
     agent.scripts = [[
-      () => [["read", { id: "d1" }], ["write_page", { slug: "trial", title: "Trial", text: '- It is 14 days. [D1](d1): "14 days"\n- 5 seats. [D1](d1): "Seats: 5."' }]],
+      () => [["read", { id: "d1" }], ["write_page", { slug: "trial", title: "Trial", text: '- It is 14 days. [D1](d1): "14 days"\n- 5 seats. [D1](d1): "Seats: 5."\n- Too. [D8](d8): "As said."' }]],
       ({ answers }) => {
         assert.match(answers[0]!.text, /nobody has accepted yet/);
         const id = /page (\S+),/.exec(answers[1]!.text)![1]!;
@@ -187,7 +190,7 @@ describe("the agent", () => {
       },
     ]];
     const [page] = live(await run());
-    assert.equal(page!.text, '- Not accepted yet: the line below.\n- It is 14 days. [D1](d1): "14 days"\n- Five seats. [D1](d1): "Seats: 5."');
+    assert.equal(page!.text, '- Not accepted yet: the line below.\n- It is 14 days. [D1](d1): "14 days"\n- Five seats. [D1](d1): "Seats: 5."\n- Too. [D8](d8): "As said."');
   });
 
   it("makes no page a person deleted, and none twice", async () => {
@@ -226,7 +229,7 @@ describe("the agent", () => {
         refusal(answers, 3);
         assert.equal(answers[4]!.text, "Put away.");
         refusal(answers, 5);
-        return [["write_page", { slug: "all", title: "All", text: 'Ask Sam.\n- 14 days. [D1](d1): "14 days"\n- 5 seats. [D1](d1): "Seats: 5."' }]];
+        return [["write_page", { slug: "all", title: "All", text: 'Ask Sam.\n- 14 days. [D1](d1): "14 days"\n- 5 seats. [D1](d1): "Seats: 5."\n- Too. [D8](d8): "As said."' }]];
       },
       ({ answers }) => {
         made = /page (\S+),/.exec(answers[0]!.text)![1]!;
@@ -235,7 +238,7 @@ describe("the agent", () => {
       ({ answers }) => {
         // The one it made is found, the ones it put away are not.
         assert.match(answers[2]!.text, /^- page "All", id \S+, name all\n- page "Four"[^\n]*$/);
-        return [["write_page", { slug: "every", title: "Every", text: 'Ask Sam.\n- 14 days. [D1](d1): "14 days"\n- 5 seats. [D1](d1): "Seats: 5."' }]];
+        return [["write_page", { slug: "every", title: "Every", text: 'Ask Sam.\n- 14 days. [D1](d1): "14 days"\n- 5 seats. [D1](d1): "Seats: 5."\n- Too. [D8](d8): "As said."' }]];
       },
       ({ answers }) => {
         const every = /page (\S+),/.exec(answers[0]!.text)![1]!;
@@ -334,7 +337,7 @@ describe("the agent", () => {
   it("is told of a deleted document, and of what cites it, its own pages too", async () => {
     doc("d1", "Seats: 5.");
     t.keeper.pages.set("p1", { title: "Seats", text: 'x [D1](d1): "Seats: 5."' });
-    agent.scripts = [[() => [["read", { id: "d1" }], ["write_page", { slug: "more", title: "More", text: '5 seats. [D1](d1): "Seats: 5."' }]], () => [["done", { document: "d1" }]]]];
+    agent.scripts = [[() => [["read", { id: "d1" }], ["write_page", { slug: "more", title: "More", text: `5 seats. [D1](d1): "Seats: 5."${TOO}` }]], () => [["done", { document: "d1" }]]]];
     for (let i = 0; i < 7; i++) t.keeper.changed.push({ id: `gone${i}`, state: "deleted" });
     t.keeper.changed.push({ id: "gone7", state: "deleted" });
     agent.scripts[0]!.push(() => [0, 1, 2, 3, 4, 5, 6].map((i): Ask => ["done", { document: `gone${i}` }]));
@@ -389,7 +392,7 @@ describe("the agent", () => {
       ({ answers }) => {
         refusal(answers, 2);
         // Looking for what is not there keeps nothing from being saved.
-        return [["read", { id: "d9" }], write('It is 14 days. [D1](d1): "14 days"'), done];
+        return [["read", { id: "d9" }], write(`It is 14 days. [D1](d1): "14 days"${TOO}`), done];
       },
     ]];
     const replies: AgentReply[] = [];
@@ -502,7 +505,7 @@ describe("the agent", () => {
   it("goes on where one that was cut off stopped", async () => {
     for (let i = 0; i < 9; i++) doc(`d${i}`, "Seats: 5.");
     agent.scripts = [
-      [() => [["write_page", { slug: "seats", title: "Seats", text: '5. [D0](d0): "Seats: 5."' }], ...Array.from({ length: 8 }, (_, i): Ask => ["read", { id: `d${i}` }])], () => Array.from({ length: 8 }, (_, i): Ask => ["done", { document: `d${i}` }])],
+      [() => [["write_page", { slug: "seats", title: "Seats", text: '5. [D0](d0): "Seats: 5."\n5. [D1](d1): "Seats: 5."' }], ...Array.from({ length: 8 }, (_, i): Ask => ["read", { id: `d${i}` }])], () => Array.from({ length: 8 }, (_, i): Ask => ["done", { document: `d${i}` }])],
       [() => new Error("The power went out.")],
     ];
     await assert.rejects(run(), /power/);
@@ -512,6 +515,210 @@ describe("the agent", () => {
     assert.deepEqual([r.result.done.length, r.result.failed], [9, []]);
     // Only the last of them was left.
     assert.equal(agent.told.length, 1);
+  });
+
+  describe("at the end", () => {
+    const cited = (n: number, id = "d1") => `- Fact ${n}. [${id.toUpperCase()}](${id}): "Seats: 5."`;
+    const many = (n: number) => `${Array.from({ length: n }, (_, i) => cited(i)).join("\n")}${TOO}`;
+    const start = (text: string): Ask => ["start_page", { text }];
+    const startOf = (text: string) => t.keeper.pages.set("s1", { title: "Start-here", text });
+
+    it("looks at all pages together: puts away, merges, shortens, and says where to look", async () => {
+      doc("d1", "Seats: 5.");
+      t.keeper.pages.set("p1", { title: "Long", text: many(50) }).set("p2", { title: "Twin", text: `${cited(1)}\nAsk Sam.${TOO}` }).set("p3", { title: "Links", text: `${cited(2)}${TOO}\n\nSee [[twin]]. [D1](d1): "Seats: 5."\n\nSee also: [[twin]], [[gone]]` });
+      startOf("Open: 1\n\n## Where to look\n\n- Seats: [[twin]]\n\nWords");
+      agent.tidies = [[
+        ({ text }) => {
+          assert.match(text, /- long \| Long \| p1 \| 51 lines, too long, from 2 documents, nearly all of it from d1/);
+          assert.match(text, /- twin \| Twin \| p2 \| 3 lines, from 2 documents\n/);
+          assert.match(text, /Documents read just now:\n- \[D1\]\(d1\)/);
+          assert.match(text, /Where to look, as it was:\n- Seats: \[\[twin\]\]$/);
+          assert.doesNotMatch(text, /start-here/i);
+          return [["merge_page", { page: "p2", into: "p1" }], ["edit_page", { page: "p1", old: cited(3), new: `${cited(3)}\n${cited(90)}` }], ["write_page", { page: "p1", slug: "long", title: "Long", text: `Ask Sam.\n${cited(1)}${TOO}` }], ["merge_page", { page: "p2", into: "p1" }], ["write_page", { slug: "start-here", title: "Start", text: many(1) }]];
+        },
+        ({ answers }) => {
+          // What the dream wrote may go. What a person wrote may not.
+          assert.match(refusal(answers, 0), /these lines yet:\n- Ask Sam\.$/);
+          assert.match(refusal(answers, 1), /at most 40 short lines/);
+          assert.deepEqual(answers.slice(2, 4).map((a) => a.refused), [undefined, undefined]);
+          assert.match(refusal(answers, 4), /written for you/);
+          return [start("- Seats"), start("Seats: [[long]]"), start("- Seats: [[twin]]"), start("- Seats: [D9](d9)"), start(`- ${"Seats ".repeat(30)}: [[long]]`), start(Array(26).fill("- Seats: [[long]]").join("\n")), start("- Seats: [[long]], [D1](d1)")];
+        },
+        ({ answers }) => {
+          for (const [i, why] of [/is a bullet/, /is a bullet/, /no page or document twin/, /no page or document d9/, /few words/, /At most 15/].entries()) assert.match(refusal(answers, i), why);
+          assert.equal(answers[6]!.text, "Saved. These pages are not named, and are added at the end: links.");
+          return [];
+        },
+      ]];
+      const steps: string[] = [];
+      const r = await run(5, undefined, (reply) => void steps.push(reply.step));
+      assert.deepEqual(steps, ["both", "both", "tidy", "tidy"]);
+      assert.deepEqual(r.result.start, ["- Seats: [[long]], [D1](d1)", "- Links: [[links]]"]);
+      assert.equal(live(r).find((p) => p.id === "p3")!.text, `${cited(2)}${TOO}\n\nSee [[long]]. [D1](d1): "Seats: 5."\n\nSee also: [[long]], [[gone]]`);
+      assert.deepEqual(r.result.pages.find((p) => p.id === "p2"), { id: "p2", status: "merged", slug: "twin", title: "Twin", into: { id: "p1", slug: "long" } });
+    });
+
+    it("keeps no page that says what one document says, and leads to the document instead", async () => {
+      doc("d1", "Seats: 5.");
+      t.keeper.documents.set("d2", { title: "D2", text: "Seats: 5." });
+      t.keeper.pages
+        .set("p1", { title: "One", text: cited(1) })
+        .set("p2", { title: "Sams", text: `Ask Sam.\n${cited(1)}` })
+        .set("p3", { title: "Two", text: `${cited(1)}${TOO}\nSee [[one]] and [[one|the seats]]. [D1](d1): "Seats: 5."\n\nSee also: [[one]]` })
+        .set("p4", { title: "Lost", text: cited(1, "d9") })
+        .set("p5", { title: "Put", text: cited(1, "d2") })
+        .set("p6", { title: "Away", text: cited(1, "d9") })
+        .set("p7", { title: "Binned", text: "x" });
+      t.keeper.trashed.add("p7");
+      startOf("## Where to look\n- Binned: [[binned]]\n- Seats: [[one]]\n- Put: [[put]]\n- Away: [[away]]\n- Old: [D7](d7)");
+      agent.tidies = [[() => [["archive_page", { page: "p5" }], ["archive_page", { page: "p6" }]], () => new ModelAnswerError("Busy.")]];
+      const r = await run();
+      assert.deepEqual(r.result.pages.filter((p) => p.status !== "live").map((p) => p.id).sort(), ["p1", "p5", "p6"]);
+      assert.deepEqual(r.result.start, ["- Seats: [D1](d1)", "- Put: [D2](d2)", "- Sams: [[sams]]", "- Lost: [[lost]]", "- Two: [[two]]"]);
+      assert.deepEqual(live(r).map((p) => [p.id, p.text]), [["p3", `${cited(1)}${TOO}\nSee D1 and the seats. [D1](d1): "Seats: 5."\n`]]);
+      assert.equal(r.result.endedBy, null);
+    });
+
+    it("does by rule what needs no model when the money is spent, and asks nothing when nothing changed", async () => {
+      startOf("Nothing to see.");
+      t.keeper.pages.set("p1", { title: "One", text: cited(1) });
+      t.keeper.documents.set("d1", { title: "D1", text: "Seats: 5." });
+      assert.deepEqual([(await run()).result.start, agent.toldToTidy], [[], []]);
+      t.keeper.changed = [{ id: "d1" }];
+      agent.tokens = 100_000;
+      agent.most = 1;
+      agent.tidies = [[() => []]];
+      const r = await run(2);
+      assert.deepEqual([r.result.pages.map((p) => p.status), r.result.endedBy, r.cost, agent.toldToTidy], [["archived"], null, 2, [[]]]);
+    });
+
+    it("does not hide that the vault is gone, and goes on with it when it was cut off", async () => {
+      doc("d1", "Seats: 5.");
+      agent.tidies = [[() => new Error("The power went out.")]];
+      await assert.rejects(run(), /power/);
+      agent.told = [];
+      agent.tidies = [[() => [start("- Seats: [D1](d1)")]]];
+      const r = await go();
+      assert.deepEqual([agent.told, r.result.start, r.result.done], [[], ["- Seats: [D1](d1)"], ["d1"]]);
+    });
+  });
+
+  it("makes no page of one document, and none that is too long", async () => {
+    doc("d1", "Seats: 5.");
+    const lines = (n: number) => Array.from({ length: n }, (_, i) => `- Fact ${i}. [D1](d1): "Seats: 5."`).join("\n");
+    agent.scripts = [[
+      () => [["write_page", { slug: "one", title: "One", text: lines(1) }], ["write_page", { slug: "long", title: "Long", text: lines(40) + TOO }], ["write_page", { slug: "wordy", title: "Wordy", text: `${"x".repeat(4001)} [D1](d1): "Seats: 5."${TOO}` }]],
+      ({ answers }) => {
+        assert.match(refusal(answers, 0), /its reader can open that one/);
+        assert.match(refusal(answers, 1), /at most 40/);
+        assert.match(refusal(answers, 2), /at most 40/);
+        return [];
+      },
+    ]];
+    assert.deepEqual((await run()).result.pages, []);
+  });
+
+  it("asks whether all of a document is out of date once several things in it are, and keeps one report of a line", async () => {
+    doc("d1", "1. Seats: 5.\nTrial: 30 days.\nHost: X.");
+    doc("d2", "Seats: 9.\nTrial: 14 days.\nHost: Y.");
+    const old = (a_quote: string, b_quote: string, about: string): Ask => ["report", { a: "d1", b: "d2", verdict: "a_outdated", a_quote, b_quote, about, reason: `${about} changed.` }];
+    agent.scripts = [[
+      () => [["read", { id: "d1" }], ["read", { id: "d2" }], old("Seats: 5.", "Seats: 9.", "Seats"), old("1. Seats: 5.", "Seats: 9.", "Seats"), old("Trial: 30 days.", "Trial: 14 days.", "Trial"), old("Host: X.", "Host: Y.", "Host")],
+      ({ answers }) => {
+        assert.deepEqual(answers.slice(2, 5).map((a) => a.text), ["Saved.", "Saved.", "Saved."]);
+        assert.match(answers[5]!.text, /^Saved\. d1 has 3 things out of date by now\..* call replaced/);
+        return [];
+      },
+    ]];
+    assert.deepEqual((await run()).result.findings.map((f) => f.targets[0]!.anchor!.exact), ["1. Seats: 5.", "Trial: 30 days.", "Host: X."]);
+  });
+
+  it("says nothing on a page that it found to be out of date", async () => {
+    doc("d1", "Dreams are on hold.\n\nThe key is free. Seats: 5.");
+    doc("d2", "Dreams are on.\n\nMail us.");
+    doc("d3", "All of this is old.");
+    doc("d4", "The plan is over.");
+    // The words that took their place are gone again, so nothing takes it now.
+    t.keeper.documents.set("d5", { title: "D5", text: "Was." });
+    t.keeper.findings.set("d5", [{ id: "f5", reason: "Gone.", quote: "Was.", other: { id: "d2", quote: "No more." }, newer: "other" }]);
+    t.keeper.findings.set("d4", [{ id: "f4", reason: "It ended.", quote: "The plan is over.", other: { id: "d2", quote: "Dreams are on." }, newer: "other" }]);
+    const hold = 'Dreams wait. [D1](d1): "on hold"';
+    const now = 'Mail us. [D2](d2): "Mail us."';
+    t.keeper.pages.set("p1", { title: "Old", text: `- Old. [D3](d3): "All of this is old."` });
+    t.keeper.pages.set("p2", { title: "Persons", text: `Ask Sam.\n\n## Plans\n\n- Over. [D4](d4): "The plan is over."\n- Over. [D4](d4): "plan is over."` });
+    t.keeper.pages.set("p3", { title: "Holds", text: `${hold}\n- Gone. [D5](d5): "Was."` });
+    const both = 'Dreams changed. [D1](d1): "on hold" [D2](d2): "Dreams are on."';
+    const body = [hold, "", "## Facts", "", "- Free. [D1](d1): \"The key is free.\"", `- ${now}`, `- ${both}`, "", "## News", "", "### Dreams", "", `- ${hold}`, "", "See also: [[persons]]", "", "## History", "", `- Until today: ${hold}`];
+    const later: Ask = ["report", { a: "d1", b: "d2", verdict: "a_outdated", a_quote: "The key is free.", b_quote: "Mail us.", reason: "Not yet.", from: "2027-01-01" }];
+    agent.scripts = [[
+      () => ["d1", "d2", "d3", "d4"].map((id): Ask => ["read", { id }]),
+      () => [
+        ["report", { a: "d1", b: "d2", verdict: "a_outdated", a_quote: "Dreams are on hold.", b_quote: "Dreams are on.", reason: "They are on." }],
+        later,
+        ["replaced", { document: "d3", by: "d2", by_quote: "Mail us.", reason: "D2 replaced it." }],
+        ["write_page", { slug: "dreams", title: "Dreams", text: body.join("\n") }],
+      ],
+      ({ answers }) => {
+        assert.match(answers[3]!.text, /^Saved[^]*found to be out of date\. Say what holds now, or move them to History:\n- Dreams wait\./);
+        return ["d1", "d2", "d3", "d4"].map((document): Ask => ["done", { document }]);
+      },
+    ]];
+    const r = await run();
+    assert.match(agent.toldToTidy[0]![0]!, /These lines rest on passages that are out of date\.[^]*- dreams: Dreams wait\./);
+    const text = (slug: string) => live(r).find((p) => p.slug === slug)!.text;
+    assert.equal(text("dreams"), [...body.slice(2, 7), "", "See also: [[persons]]", "", ...body.slice(-3)].join("\n"));
+    // What holds now takes the place of what does not, once.
+    assert.equal(text("persons"), 'Ask Sam.\n\n## Plans\n\n- It ended. [D2](d2): "Dreams are on."');
+    assert.match(agent.toldToTidy[0]![0]!, /- persons: - Over\.[^\n]*\n  What holds now: It ended\. \[D2\]\(d2\): "Dreams are on\."/);
+    // Nothing is left of the first, and what is left of the last is in one document.
+    assert.deepEqual(r.result.pages.filter((p) => p.status === "archived").map((p) => p.id).sort(), ["p1", "p3"]);
+  });
+
+  it("says once that a whole document is out of date, and nothing of its passages", async () => {
+    doc("d1", "Seats: 5.\n\nTrial: 30 days.");
+    doc("d2", "Seats: 9.\n\nThe new plan.", "Seats: 5.");
+    doc("d3", "Seats: 5.");
+    doc("d4", "We stay with this.");
+    Object.assign(t.keeper.documents.get("d4")!, { holds: true });
+    t.keeper.findings.set("d1", [{ id: "f1", reason: "Trial.", quote: "Trial: 30 days.", other: { id: "d2", quote: "Seats: 9." } }]);
+    const whole = (more: object): Ask => ["replaced", { document: "d1", by: "d2", by_quote: "The new plan.", reason: "D2 replaced D1.", ...more }];
+    const seats = (a: string): Ask => ["report", { a, b: "d2", verdict: "a_outdated", a_quote: "Seats: 5.", b_quote: "Seats: 9.", about: a === "d1" ? "Seats" : " seats", reason: `${a}: 9 seats now.` }];
+    agent.scripts = [[
+      () => ["d1", "d2", "d3", "d4"].map((id): Ask => ["read", { id }]),
+      ({ answers }) => {
+        assert.match(answers[3]!.text, /a person says it still holds/);
+        return [seats("d1"), seats("d3"), whole({ by_quote: "nowhere" }), whole({ document: "d4" }), whole({}), whole({}), whole({ document: "d3", by: "d1", by_quote: "Seats: 5." }), seats("d1")];
+      },
+      ({ answers }) => {
+        assert.match(refusal(answers, 2), /by_quote is not in by/);
+        assert.match(refusal(answers, 3), /still holds/);
+        assert.match(refusal(answers, 6), /out of date as a whole itself/);
+        assert.match(refusal(answers, 7), /Report nothing about its passages/);
+        return ["d1", "d2", "d3", "d4"].map((document): Ask => ["done", { document }]);
+      },
+    ]];
+    const { findings, settled } = (await run()).result;
+    assert.deepEqual(settled, ["f1"]);
+    const [first, second] = findings;
+    assert.equal(findings.length, 2);
+    assert.deepEqual({ ...first, id: "", evidence: first!.evidence.map((e) => [e.id, e.anchor!.exact]) }, { id: "", kind: "outdated", action: "change", reason: "D2 replaced D1. What D2 says is not accepted yet.", targets: [{ in: "document", id: "d1", title: "D1", anchor: null }], evidence: [["d2", "The new plan."]] });
+    // One fact has one reason, whichever document it is wrong in.
+    assert.deepEqual([second!.kind, second!.targets[0]!.id, second!.reason], ["outdated", "d3", "d1: 9 seats now. What D2 says is not accepted yet."]);
+    assert.match(agent.toldToTidy[0]![0]!, /lead nobody there:\n- d1: D2 replaced D1\./);
+
+    // The next run is told, and reports nothing of it either.
+    t.keeper.findings.set("d1", [{ id: first!.id, reason: "D2 replaced D1.", quote: "", other: { id: "d2", quote: "The new plan." }, newer: "other" }]);
+    t.keeper.findings.set("d2", [{ id: first!.id, reason: "D2 replaced D1.", quote: "The new plan.", other: { id: "d1", quote: "" }, newer: "this" }]);
+    agent.scripts = [[
+      () => [["read", { id: "d1" }], ["read", { id: "d2" }], seats("d1")],
+      ({ answers }) => {
+        assert.match(answers[0]!.text, /Out of date as a whole \(\S+\): D2 replaced D1\. Document d2 holds now\./);
+        assert.match(answers[1]!.text, /Document d1 is out of date as a whole \(\S+\), and this one replaced it/);
+        refusal(answers, 2);
+        return [];
+      },
+    ]];
+    assert.deepEqual((await run()).result.findings, []);
   });
 
   describe("with a model of its own to judge what documents disagree on", () => {
@@ -618,6 +825,27 @@ describe("the agent", () => {
       await run();
       return agent.told[0]![0]!;
     };
+
+    it("tells the judge what was reported, and the one that writes pages what is out of date as a whole", async () => {
+      seats();
+      doc("d3", "Seats: 5.");
+      t.keeper.pages.set("p1", { title: "Seats", text: '5. [D1](d1): "Seats: 5."\n9. [D2](d2): "Seats: 9."' });
+      t.keeper.findings.set("d3", [{ id: "f3", reason: "D2 replaced D3.", quote: "", other: { id: "d2", quote: "Seats: 9." }, newer: "other" }]);
+      agent.finds = [[() => [...reads, ["read", { id: "d3" }], note], () => dones("d1", "d2", "d3")]];
+      judge.scripts = [[
+        ({ text }) => {
+          assert.match(text, /Open disagreement f3: D2 replaced D3\.\nAll of d3\./);
+          return [["report", { ...pair, verdict: "a_outdated", about: "seats", reason: "Nine seats now." }], ["replaced", { document: "d1", by: "d2", by_quote: "Seats: 9.", reason: "D2 replaced D1." }]];
+        },
+        () => new Error("cut off"),
+      ]];
+      await assert.rejects(run(), /cut off/);
+      judge.told = [];
+      const r = await go();
+      assert.match(judge.told[0]![0]!, /Document d1 was reported as out of date as a whole: D2 replaced D1\.\n\nWhat was reported in this run, by about:\n- seats: Nine seats now\./);
+      assert.match(agent.told[0]![0]!, /Out of date as a whole\. Pages say nothing from these any more:\n- d1: D2 replaced D1\. Document d2 holds now\. Pages that cite it: seats \(p1\)/);
+      assert.equal(r.result.findings.length, 1);
+    });
 
     it("does not call it open when one document replaced the other", async () => {
       assert.match(await told(""), /Raised\. One replaced the other, so this is no open question\.\n- d1, out of date: "Seats: 5\."\n- d2, holds now: "Seats: 9\."/);

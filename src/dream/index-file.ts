@@ -7,6 +7,8 @@ import { slugOf } from "./prompts.ts";
 export interface IndexStats {
   builtAt: string;
   documents: number;
+  /** Lines that lead to a document which says all about a topic, so it has no page. */
+  inDocuments?: readonly string[];
 }
 
 /** The first line of `_index.md`. */
@@ -34,6 +36,7 @@ function preamble(stats: IndexStats, pages: number): string[] {
     "- Memory lags the documents. Before you rely on a line that matters, read the passage it cites.",
     "",
     `Built ${stats.builtAt.slice(0, 10)} from ${plural(stats.documents, "document")}: ${plural(pages, "page")}.`,
+    ...(stats.inDocuments?.length ? ["", "## In one document", "", ...stats.inDocuments] : []),
   ];
 }
 

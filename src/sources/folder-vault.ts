@@ -6,6 +6,7 @@ import { anchorOf } from "../anchor.ts";
 import { ARCHIVE_DIR, DEFAULT_INDEX_BUDGET, STATE_FILE } from "../dream/dream.ts";
 import { renderIndex } from "../dream/index-file.ts";
 import { FolderMemory } from "../dream/memory-dir.ts";
+import { docsIn, pageLinksOf } from "../agent/rules.ts";
 import { citationsOf, currentLines, linkOf, pageFile, parsePage, saysSomething, stubTarget, withoutCitations, type Page } from "../dream/page.ts";
 import { hashOf, linesOf, titleOf } from "../markdown.ts";
 import { StoppedError } from "../pool.ts";
@@ -42,6 +43,8 @@ interface State {
   docs: { [id: string]: { hash: string; readAt: string } };
   pages: { [id: string]: { slug: string; title: string; status: "live" | "merged" | "archived" | "deleted" } };
   findings: Finding[];
+  /** Where a reader starts: a line for each topic. */
+  start?: string[];
 }
 
 interface Note {
@@ -179,6 +182,10 @@ export class FolderVault implements AgentSource {
     return { id, kind: "document", title: note?.title ?? titleOf(text, id), text, version: hashOf(text), updatedAt: note?.updatedAt ?? this.state.docs[id]!.readAt, ...(findings.length > 0 && { findings }) };
   }
 
+  async start(): Promise<string[]> {
+    return this.state.start ?? [];
+  }
+
   /** In Obsidian a link finds a file by its name wherever it is, so a page must not take the name of a note. */
   clashOf(slug: string): string | null {
     return this.obsidian ? ([...this.notes.keys(), ...this.leftOutPaths].find((id) => nameOf(id) === slug) ?? null) : null;
@@ -229,13 +236,15 @@ export class FolderVault implements AgentSource {
     const away = new Set(this.leftOutPaths.map(nameOf));
     const gone = Object.keys(docs).filter((id) => !this.notes.has(id));
     const fresh = [...this.notes.values()].filter((n) => !docs[n.id]);
+    // Each is taken off the list as it is dealt with, so what they said is noted first.
+    const said = new Map(gone.map((id) => [id, docs[id]!.hash]));
     for (const id of gone) {
-      const same = fresh.filter((n) => hashOf(n.text) === docs[id]!.hash);
-      const twin = gone.some((other) => other !== id && docs[other]!.hash === docs[id]!.hash);
+      const same = fresh.filter((n) => hashOf(n.text) === said.get(id));
+      const twin = gone.some((other) => other !== id && said.get(other) === said.get(id));
       if (this.leftOut(id) || (same.length === 0 && away.has(nameOf(id)))) await this.forget(id);
       else if (same.length === 1 && !twin) await this.move(id, same[0]!.id);
     }
-    const holds = (p: FindingPlace) => p.anchor !== null && anchorOf(this.notes.get(p.id)?.text ?? "", p.anchor.exact) !== null;
+    const holds = (p: FindingPlace) => this.notes.has(p.id) && (p.anchor === null || anchorOf(this.notes.get(p.id)!.text, p.anchor.exact) !== null);
     this.state.findings = this.state.findings.filter((f) => sidesOf(f).every(holds));
     await this.saveState();
   }
@@ -249,14 +258,17 @@ export class FolderVault implements AgentSource {
     await this.files.remove(`${READ}${from}`);
     this.state.docs[to] = this.state.docs[from]!;
     delete this.state.docs[from];
+    this.state.start = (await this.start()).map((l) => l.replaceAll(`](${linkOf(from)})`, `](${linkOf(to)})`));
     for (const place of this.state.findings.flatMap((f) => [...f.targets, ...f.evidence])) if (place.id === from) place.id = to;
   }
 
   /** Leave no trace of a document in memory. */
   private async forget(id: string): Promise<void> {
     const without = (body: string) => linesOf(body).filter((l) => !cites(l, id)).join("\n");
+    const told = new Set<string>();
     for (const page of [...this.pageFiles.values()]) {
       if (!cites(page.body, id)) continue;
+      told.add(page.slug);
       const body = without(page.body);
       // Its description may tell what the document said.
       if (linesOf(body).some((l) => l.trim() && !/^#{1,6}\s/.test(l))) await this.writePage({ ...page, body, description: summaryOf(body) });
@@ -270,6 +282,7 @@ export class FolderVault implements AgentSource {
     await this.files.remove(`${READ}${id}`);
     delete this.state.docs[id];
     this.state.findings = this.state.findings.filter((f) => !sidesOf(f).some((p) => p.id === id));
+    this.state.start = (await this.start()).filter((l) => !docsIn(l).includes(id) && !pageLinksOf(l).some((slug) => told.has(slug)));
   }
 
   // Saving.
@@ -324,6 +337,7 @@ export class FolderVault implements AgentSource {
     }
     const over = new Set([...result.settled, ...result.findings.map((f) => f.id)]);
     this.state.findings = [...this.state.findings.filter((f) => !over.has(f.id)), ...result.findings];
+    this.state.start = result.start;
     await this.saveState();
     for (const path of (await this.files.list()).filter((p) => p.startsWith(RUN))) await this.files.remove(path);
     return left;
@@ -339,7 +353,7 @@ export class FolderVault implements AgentSource {
   /** What is remembered, and the two files made from it. */
   private async saveState(): Promise<void> {
     const now = this.now().toISOString();
-    const index = renderIndex([...this.pageFiles.values()], { builtAt: now, documents: Object.keys(this.state.docs).length }, DEFAULT_INDEX_BUDGET);
+    const index = renderIndex([...this.pageFiles.values()], { builtAt: now, documents: Object.keys(this.state.docs).length, inDocuments: (await this.start()).filter((l) => docsIn(l).length > 0) }, DEFAULT_INDEX_BUDGET);
     for (const path of (await this.files.list()).filter((p) => p.startsWith("_index/") && !index.has(p))) await this.files.remove(path);
     for (const [path, text] of index) await this.files.write(path, text);
     if (this.state.findings.length) await this.files.write(FINDINGS_FILE, findingsFile(this.state.findings, now.slice(0, 10)));
@@ -360,13 +374,13 @@ function summaryOf(body: string): string {
 function openFor(f: Finding, id: string): OpenFinding[] {
   const sides = sidesOf(f);
   const [mine, other] = [sides.find((p) => p.id === id), sides.find((p) => p.id !== id)];
-  return mine?.anchor && other?.anchor ? [{ id: f.id, reason: f.reason, quote: mine.anchor.exact, other: { id: other.id, quote: other.anchor.exact }, newer: f.kind === "outdated" ? (f.evidence.includes(mine) ? "this" : "other") : null }] : [];
+  return mine && other ? [{ id: f.id, reason: f.reason, quote: mine.anchor?.exact ?? "", other: { id: other.id, quote: other.anchor?.exact ?? "" }, newer: f.kind === "outdated" ? (f.evidence.includes(mine) ? "this" : "other") : null }] : [];
 }
 
 /** Where documents disagree, for a person to read and put right. */
 function findingsFile(findings: readonly Finding[], today: string): string {
   const flat = (text: string) => text.replace(/\s+/g, " ").trim();
-  const place = (p: FindingPlace, says: string) => `- ${says} [${p.title.replace(/[[\]]/g, "")}](${linkOf(p.id)}), line ${p.anchor!.line}: "${flat(p.anchor!.exact)}"`;
+  const place = (p: FindingPlace, says: string) => `- ${says} [${p.title.replace(/[[\]]/g, "")}](${linkOf(p.id)})${p.anchor ? `, line ${p.anchor.line}: "${flat(p.anchor.exact)}"` : ", all of it"}`;
   const blocks = findings.map((f) => {
     const later = f.from && f.from > today ? ` From ${f.from}` : "";
     return [
