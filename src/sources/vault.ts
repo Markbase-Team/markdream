@@ -36,6 +36,15 @@ export interface UsedFile extends FileEntry {
   days: number;
 }
 
+/** What agents searched the vault for in the last month. */
+export interface Searched {
+  words: string;
+  /** On how many days. */
+  days: number;
+  /** Whether a search for it ever gave something. */
+  found: boolean;
+}
+
 /** A disagreement found on an earlier run that nobody has settled, seen from one of its documents. */
 export interface OpenFinding {
   id: string;
@@ -103,6 +112,8 @@ export type AgentSource = Pick<VaultSource, "pages" | "changes" | "folder" | "se
   start?(): Promise<string[]>;
   /** The documents agents open most, the most used first. Left out where nobody counts it. */
   used?(): Promise<UsedFile[]>;
+  /** What agents searched it for, what gave nothing first. Left out where nobody keeps it. */
+  searched?(): Promise<Searched[]>;
   /** Nothing is asked of a model any more: the run gives what it has. */
   over?: true;
 };
@@ -155,6 +166,12 @@ export class VaultSource {
   async used(): Promise<UsedFile[]> {
     const response = await this.get("/used");
     return response.status === 404 ? [] : (await this.answer<{ files: UsedFile[] }>(response, "listed")).files;
+  }
+
+  /** What agents searched the vault for. One that does not keep it has none. */
+  async searched(): Promise<Searched[]> {
+    const response = await this.get("/searched");
+    return response.status === 404 ? [] : (await this.answer<{ searches: Searched[] }>(response, "listed")).searches;
   }
 
   /** What is right inside a folder, one part of it. */

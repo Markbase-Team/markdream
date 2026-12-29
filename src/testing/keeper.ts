@@ -1,7 +1,7 @@
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { hashOf } from "../markdown.ts";
-import type { OpenFinding, SourceEvent, SourceFile } from "../sources/vault.ts";
+import type { OpenFinding, Searched, SourceEvent, SourceFile } from "../sources/vault.ts";
 
 /** The key a run is given for the vault. */
 export const KEY = "key-for-this-run";
@@ -30,6 +30,8 @@ export class Keeper {
   saving = 0;
   /** Documents that agents opened, and on how many days. Null: it does not count that. */
   used: Map<string, number> | null = null;
+  /** What agents searched for. Null: it does not keep that. */
+  searches: Searched[] | null = null;
   /** Pages whose file is in the trash. */
   readonly trashed = new Set<string>();
   private readonly server = createServer((request, response) => {
@@ -65,6 +67,7 @@ export class Keeper {
     }
     if (pathname === "/api/pages") return answer(200, { files: [...this.pages.keys()].map((id) => ({ ...entry(id), ...(this.trashed.has(id) && { deleted: true }) })), next: null });
     if (pathname === "/api/used") return this.used ? answer(200, { files: [...this.used].map(([id, days]) => ({ ...entry(id), days })) }) : answer(404);
+    if (pathname === "/api/searched") return this.searches ? answer(200, { searches: this.searches }) : answer(404);
     if (pathname === "/api/changes") {
       const from = this.changed.findIndex((f) => f.id === searchParams.get("after")) + 1;
       const files = this.changed.slice(from, from + 24).map(({ id, state }) => (state ? { id, kind: "document", state } : { ...entry(id), state: "changed" }));

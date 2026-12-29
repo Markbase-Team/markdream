@@ -1,6 +1,6 @@
 import type { ToolSpec } from "../ports.ts";
 import type { Json } from "../types.ts";
-import { PAGE_LINES, START_LINES } from "./rules.ts";
+import { MISSING, PAGE_LINES, START_LINES } from "./rules.ts";
 
 // What the agent is told, and the tools it has. The rules it must not break
 // are in code (rules.ts): these words only say them, so that it needs fewer tries.
@@ -87,6 +87,7 @@ export const TIDY_SYSTEM = [
   "1. Put away a page that says what one document says already: its reader opens that document. Merge pages about one topic. Split one that covers two topics, when each of them is spread over several documents.",
   "2. Shorten what is too long. Take out what does not matter, what is said twice, and an open question that a document answers. Never take out what nothing else on the page says, such as whether something is live. Where two documents still disagree and nothing says which stands, keep the one line that says so.",
   "3. Call start_page last. It is the first thing a person or an agent reads: where to look for each topic of the vault, the most needed first. When you are told what agents opened most, those topics come first, and each of those documents has a line, or is cited on a page that has one: it is what people come for. It says nothing about which document is right. Name every page there is, and the documents that say all about a topic by themselves, those of one topic in one line. It is no list of all documents: leave out what nobody would look for.",
+  "4. When you are told what agents searched for, use it for the words and the order of start_page: a topic is best called what people look for. A search that gave nothing often only used other words than the documents, so look for its topic yourself, with search. When a document does answer it, lead there in the words that were searched. When none does, and it is about what this vault is about, name it in missing. Leave out what is about something else, and what looks like a test.",
   "",
   MATTERS,
   "",
@@ -198,5 +199,6 @@ export const TIDY_TOOLS: readonly ToolSpec[] = [
   ...PAGES_TOOLS.filter((t) => t.name !== "done"),
   tool("start_page", "Write where to look for what, all of it anew.", {
     text: text(`At most ${START_LINES} lines, the most needed first. Each is a bullet: a topic in a few words, a colon, and where it is, either a page as [[its name]] or a document as [title](id). For example: - Prices and limits: [[pricing]]`),
+    missing: list(`At most ${MISSING} topics that agents searched for and no document says anything about, each in a few plain words, such as: how long backups are kept. Empty when there is none, or when you were not told of searches.`),
   }),
 ];
