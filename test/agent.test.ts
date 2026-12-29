@@ -633,6 +633,41 @@ describe("the agent", () => {
     assert.deepEqual((await run()).result.findings.map((f) => f.targets[0]!.anchor!.exact), ["1. Seats: 5.", "Trial: 30 days.", "Host: X."]);
   });
 
+  it("says nothing on a page that it found to be out of date", async () => {
+    doc("d1", "Dreams are on hold.\n\nThe key is free. Seats: 5.");
+    doc("d2", "Dreams are on.\n\nMail us.");
+    doc("d3", "All of this is old.");
+    doc("d4", "The plan is over.");
+    t.keeper.findings.set("d4", [{ id: "f4", reason: "It ended.", quote: "The plan is over.", other: { id: "d2", quote: "Dreams are on." }, newer: "other" }]);
+    const hold = 'Dreams wait. [D1](d1): "on hold"';
+    const now = 'Mail us. [D2](d2): "Mail us."';
+    t.keeper.pages.set("p1", { title: "Old", text: `${hold}\n- Old. [D3](d3): "All of this is old."\n- Over. [D4](d4): "The plan is over."` });
+    t.keeper.pages.set("p2", { title: "Persons", text: `Ask Sam.\n\n## Plans\n\n- Over. [D4](d4): "The plan is over."` });
+    const both = 'Dreams changed. [D1](d1): "on hold" [D2](d2): "Dreams are on."';
+    const body = [hold, "", "## Facts", "", "- Free. [D1](d1): \"The key is free.\"", `- ${now}`, `- ${both}`, "", "## News", "", "### Dreams", "", `- ${hold}`, "", "See also: [[persons]]", "", "## History", "", `- Until today: ${hold}`];
+    const later: Ask = ["report", { a: "d1", b: "d2", verdict: "a_outdated", a_quote: "The key is free.", b_quote: "Mail us.", reason: "Not yet.", from: "2027-01-01" }];
+    agent.scripts = [[
+      () => ["d1", "d2", "d3", "d4"].map((id): Ask => ["read", { id }]),
+      () => [
+        ["report", { a: "d1", b: "d2", verdict: "a_outdated", a_quote: "Dreams are on hold.", b_quote: "Dreams are on.", reason: "They are on." }],
+        later,
+        ["replaced", { document: "d3", by: "d2", by_quote: "Mail us.", reason: "D2 replaced it." }],
+        ["write_page", { slug: "dreams", title: "Dreams", text: body.join("\n") }],
+      ],
+      ({ answers }) => {
+        assert.match(answers[3]!.text, /^Saved[^]*found to be out of date\. Say what holds now, or move them to History:\n- Dreams wait\./);
+        return ["d1", "d2", "d3", "d4"].map((document): Ask => ["done", { document }]);
+      },
+    ]];
+    const r = await run();
+    assert.match(agent.toldToTidy[0]![0]!, /These lines rest on passages that are out of date\.[^]*- dreams: Dreams wait\./);
+    const text = (slug: string) => live(r).find((p) => p.slug === slug)!.text;
+    assert.equal(text("dreams"), [...body.slice(2, 7), "", "See also: [[persons]]", "", ...body.slice(-3)].join("\n"));
+    assert.equal(text("persons"), "Ask Sam.");
+    // Nothing is left of the first.
+    assert.deepEqual(r.result.pages.filter((p) => p.status === "archived").map((p) => p.id), ["p1"]);
+  });
+
   it("says once that a whole document is out of date, and nothing of its passages", async () => {
     doc("d1", "Seats: 5.\n\nTrial: 30 days.");
     doc("d2", "Seats: 9.\n\nThe new plan.", "Seats: 5.");

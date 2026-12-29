@@ -154,7 +154,7 @@ export const TOOLS: readonly ToolSpec[] = [
   tool("archive_page", "Put a page away because nothing on it holds any more.", { page: text("The page's id.") }),
   tool(
     "report",
-    "Say that two documents can't both be right about something. Only for the same fact in the same scope (region, plan, environment, audience, product) with different values. Different scopes or times, proposals, examples and history are not a disagreement. Neither is what records a moment, such as a post that was published, a kit for a week that is over, a report or the minutes of a meeting: it was right then, and nobody follows it now. When unsure, report nothing.",
+    "Say that two documents can't both be right about something. Only for the same fact in the same scope (region, plan, environment, audience, product) with different values. Different scopes or times, proposals, examples and history are not a disagreement. Neither is what records a moment, such as a post that was published, a kit for a week that is over, a report or the minutes of a meeting: it was right then, and nobody follows it now. A draft or a kit that is still to be used is no such record: what is wrong in it will be read. When unsure, report nothing.",
     {
       a: text("The id of one document."),
       b: text("The id of the other."),
