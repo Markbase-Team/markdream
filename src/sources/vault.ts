@@ -108,7 +108,7 @@ const pathOf = (path: string, query: { [name: string]: string | number | null })
 export type AgentSource = Pick<VaultSource, "pages" | "changes" | "folder" | "search" | "citing" | "history" | "read"> & {
   /** A document that `[[slug]]` would open instead of a page of that name, or null. */
   clashOf?(slug: string): string | null;
-  /** The lines a reader starts at, where they are kept elsewhere than on a page named start-here. */
+  /** The lines a reader starts at, where they are kept elsewhere than on a page named __index__. */
   start?(): Promise<string[]>;
   /** The documents agents open most, the most used first. Left out where nobody counts it. */
   used?(): Promise<UsedFile[]>;
