@@ -109,8 +109,8 @@ const AROUND = 700;
 const DOCS_NAMED = 200;
 /** Lines that are out of date named then. */
 const OLD_NAMED = 40;
-/** The page a reader starts at, for the vaults that keep it as one. Code writes it, so the model has no page of this name. */
-export const START_SLUG = "start-here";
+/** A vault's index, which agents read first, for the vaults that keep it as a page. Code writes it, so the model has no page of this name. */
+export const START_SLUG = "__index__";
 /** And the heading its lines are under. What is above it is the vault's own. */
 export const START_HEADING = "## Where to look";
 /** What a model writes for the version when it means the text as it is now. */
@@ -761,7 +761,7 @@ export class VaultAgent {
     const there = this.pages.has(id) ? this.livePage(id) : undefined;
     if (there) return this.savePage(id, there.slug, there.title, withoutTitle, why);
     const slug = slugOf(name);
-    if (slug === START_SLUG) throw new Refusal("name of the first page", "The page of this name is written for you, from start_page. Choose another name.");
+    if (slug === slugOf(START_SLUG)) throw new Refusal("name of the first page", "The page of this name is written for you, from start_page. Choose another name.");
     if (!slug || !title) throw new Refusal("no name or title", "A page needs a slug of English words, and a title.");
     const taken = this.livePages().find((p) => p.slug === slug && p.id !== id);
     if (taken) throw new Refusal("name of another page", `Another page has this name: ${taken.id}. Write on it, or choose a name that says how this one differs.`);
@@ -839,7 +839,12 @@ export class VaultAgent {
   private async mayChange(lines: readonly string[], textsOf: (id: string) => CitedTexts): Promise<Set<string>> {
     const text = lines.join("\n");
     const { whole, onIt } = await this.outOfDate(text);
-    const inQuestion = (c: Citation) => this.work.found.some((d) => d.sides.some((s) => s.docId === c.docId && passagesOf(s).some((p) => anchorOf(p.exact, c.quote) ?? anchorOf(c.quote, p.exact))));
+    // Found in this run, open since an earlier one, or settled just now: a line about it may say so.
+    const asked = new Map<string, string[]>();
+    const ask = (id: string, passage: string) => void asked.set(id, [...(asked.get(id) ?? []), passage]);
+    for (const d of this.work.found) for (const side of d.sides) for (const p of passagesOf(side)) ask(side.docId, p.exact);
+    for (const id of new Set(citationsOf(text).map((c) => c.docId))) for (const f of (await this.fileOf(id))?.findings ?? []) if (f.quote) ask(id, f.quote);
+    const inQuestion = (c: Citation) => (asked.get(c.docId) ?? []).some((p) => anchorOf(p, c.quote) ?? anchorOf(c.quote, p));
     const stale = new Set(staleLines(text, textsOf));
     return new Set(lines.map(lineKey).filter((l) => stale.has(l) || citationsOf(l).some((c) => this.changed.has(c.docId) || whole.has(c.docId) || !!onIt(c) || inQuestion(c))));
   }

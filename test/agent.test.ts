@@ -308,6 +308,18 @@ describe("the agent", () => {
       assert.equal(text(r, "p1"), `Seats, or not. [D2](d2): "Seats: 5."\n${facts(4, 5)}`);
     });
 
+    it("lets a line about a disagreement change, open since an earlier run or settled in this one", async () => {
+      const [open, settled] = ['Each account gets 25. [D3](d3): "gets 25."', 'Nobody says who pays. [D4](d4): "Ann pays."'];
+      t.keeper.documents.set("d3", { title: "D3", text: "An account gets 25." }).set("d4", { title: "D4", text: "Ann pays." });
+      t.keeper.findings.set("d3", [{ id: "f3", reason: "Some get none.", quote: "gets 25.", newer: null, other: { id: "d9", quote: "None." } }]);
+      t.keeper.findings.set("d1", [{ id: "f4", reason: "Who pays?", quote: "", newer: null, other: { id: "d4", quote: "Ann pays." } }]);
+      t.keeper.findings.set("d4", [{ id: "f4", reason: "Who pays?", quote: "Ann pays.", newer: null, other: { id: "d1", quote: "" } }]);
+      there("p1", `${open}\n${settled}\n${facts(1, 2)}`);
+      const next = `Most accounts get 25. [D3](d3): "gets 25."\nAnn pays. [D4](d4): "Ann pays."\n${facts(1, 2)}`;
+      agent.scripts = [[() => [["read", { id: "d1" }], ["read", { id: "d4" }]], () => [["settle", { finding: "f4" }]], () => [["write_page", { page: "p1", text: next }], ["done", { document: "d1" }]]]];
+      assert.equal(text(await run(), "p1"), next);
+    });
+
     it("makes room on a full page, and asks why a fact goes that no other page says", async () => {
       there("p1", facts(1, 40));
       there("p2", `${facts(1, 1)}\nToo. [D8](d8): "As said."`);
@@ -630,7 +642,7 @@ describe("the agent", () => {
     const cited = (n: number, id = "d1") => `- Fact ${n}. [${id.toUpperCase()}](${id}): "Seats: 5."`;
     const many = (n: number) => `${Array.from({ length: n }, (_, i) => cited(i)).join("\n")}${TOO}`;
     const start = (text: string): Ask => ["start_page", { text }];
-    const startOf = (text: string) => t.keeper.pages.set("s1", { title: "Start-here", text });
+    const startOf = (text: string) => t.keeper.pages.set("s1", { title: "__index__", text });
 
     it("looks at all pages together: puts away, merges, shortens, and says where to look", async () => {
       doc("d1", "Seats: 5.");
@@ -642,8 +654,8 @@ describe("the agent", () => {
           assert.match(text, /- twin \| Twin \| p2 \| 3 lines, from 2 documents\n/);
           assert.match(text, /Documents read just now:\n- \[D1\]\(d1\)/);
           assert.match(text, /Where to look, as it was:\n- Seats: \[\[twin\]\]$/);
-          assert.doesNotMatch(text, /start-here/i);
-          return [["merge_page", { page: "p2", into: "p1" }], ["edit_page", { page: "p1", old: cited(3), new: `${cited(3)}\n${cited(90)}` }], ["write_page", { page: "p1", slug: "long", title: "Long", text: `Ask Sam.\n${cited(1)}${TOO}` }], ["merge_page", { page: "p2", into: "p1" }], ["write_page", { slug: "start-here", title: "Start", text: many(1) }]];
+          assert.doesNotMatch(text, /__index__/i);
+          return [["merge_page", { page: "p2", into: "p1" }], ["edit_page", { page: "p1", old: cited(3), new: `${cited(3)}\n${cited(90)}` }], ["write_page", { page: "p1", slug: "long", title: "Long", text: `Ask Sam.\n${cited(1)}${TOO}` }], ["merge_page", { page: "p2", into: "p1" }], ["write_page", { slug: "__index__", title: "Start", text: many(1) }]];
         },
         ({ answers }) => {
           // What the dream wrote may go. What a person wrote may not.
