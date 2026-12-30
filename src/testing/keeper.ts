@@ -1,7 +1,7 @@
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { hashOf } from "../markdown.ts";
-import type { OpenFinding, Searched, SourceEvent, SourceFile } from "../sources/vault.ts";
+import type { OpenFinding, Searched, SourceEvent, SourceFile, TemplateEntry } from "../sources/vault.ts";
 
 /** The key a run is given for the vault. */
 export const KEY = "key-for-this-run";
@@ -32,6 +32,8 @@ export class Keeper {
   used: Map<string, number> | null = null;
   /** What agents searched for. Null: it does not keep that. */
   searches: Searched[] | null = null;
+  /** Files laid out to be filled in. Null: it has no such thing. */
+  templates: TemplateEntry[] | null = null;
   /** Documents in the listing of its folder. */
   listed: string[] = [];
   /** Pages whose file is in the trash. */
@@ -70,6 +72,7 @@ export class Keeper {
     }
     if (pathname === "/api/pages") return answer(200, { files: [...this.pages.keys()].map((id) => ({ ...entry(id), ...(this.trashed.has(id) && { deleted: true }) })), next: null });
     if (pathname === "/api/used") return this.used ? answer(200, { files: [...this.used].map(([id, days]) => ({ ...entry(id), days })) }) : answer(404);
+    if (pathname === "/api/templates") return this.templates ? answer(200, { templates: this.templates }) : answer(404);
     if (pathname === "/api/searched") return this.searches ? answer(200, { searches: this.searches }) : answer(404);
     if (pathname === "/api/changes") {
       const from = this.changed.findIndex((f) => f.id === searchParams.get("after")) + 1;

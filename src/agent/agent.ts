@@ -10,10 +10,11 @@ import { inPool, StoppedError } from "../pool.ts";
 import type { AgentChat, AgentModel, MemoryDir, ToolAnswer, ToolCall, ToolSpec } from "../ports.ts";
 import { ModelAnswerError } from "../models/anthropic.ts";
 import { schemaProblem } from "../schema.ts";
-import { SourceRefusal, type FileEntry, type AgentSource, type OpenFinding, type PageEntry, type SourceFile } from "../sources/vault.ts";
+import { SourceRefusal, type FileEntry, type AgentSource, type OpenFinding, type PageEntry, type SourceFile, type TemplateEntry } from "../sources/vault.ts";
 import type { Disagreement, Finding } from "../types.ts";
-import { AGENT_SYSTEM, CHECK_SYSTEM, CHECK_TOOLS, INDEX_SYSTEM, INDEX_TOOLS, FIND_SYSTEM, FIND_TOOLS, JUDGE_SYSTEM, JUDGE_TOOLS, PAGES_SYSTEM, PAGES_TOOLS, TIDY_SYSTEM, TIDY_TOOLS, TOOLS } from "./prompt.ts";
+import { AGENT_SYSTEM, CHECK_SYSTEM, CHECK_TOOLS, INDEX_SYSTEM, INDEX_TOOLS, FILL_SYSTEM, FILL_TOOLS, FIND_SYSTEM, FIND_TOOLS, JUDGE_SYSTEM, JUDGE_TOOLS, PAGES_SYSTEM, PAGES_TOOLS, TIDY_SYSTEM, TIDY_TOOLS, TOOLS } from "./prompt.ts";
 import { changedLines, docLink, docsIn, growsTooLong, INDEX_LINES, isTooLong, lostWithout, lostWithoutPerson, linesForAll, missingProblem, pageLinksOf, overtakenLines, PAGE_LINES, problemsOf, relinked, sourcesOf, staleLines, startNow, startProblem, uncitedLines, unmarked, rewritten, START_LINES, withoutNotes, type CitedTexts, type LeadsTo } from "./rules.ts";
+import { fileOf as assembled, filledIn, headOf, sectionProblem, templateOf, type Template } from "./template.ts";
 
 // The dream as an agent. It is told which documents changed, looks at what it
 // chooses, and writes its pages and what it found into the run. It changes
@@ -43,8 +44,22 @@ export type AgentPage =
   | { id: string; status: "live"; slug: string; title: string; text: string; /** What it said when the run read it. Left out for a new page. */ base?: string }
   | { id: string; status: "merged" | "archived"; slug: string; title: string; into: { id: string; slug: string } | null };
 
+/** A file it filled in from a template of a person's. */
+export interface FilledPage {
+  /** The page's id, as the vault gave it. */
+  id: string;
+  template: string;
+  text: string;
+  /** What it said when the run read it. Left out for a new one. */
+  base?: string;
+}
+
 export interface AgentResult {
   pages: AgentPage[];
+  /** Files filled in from templates that say something new. */
+  filled: FilledPage[];
+  /** The templates it is through with, whether or not there was anything new to say. The others wait for the next run. */
+  templates: string[];
   /** What it found, and only that: one of an earlier run holds until it is in `settled`. */
   findings: Finding[];
   /** Findings of earlier runs that do not hold any more, by id. */
@@ -62,7 +77,7 @@ export interface AgentResult {
 
 /** One answer of the model, for a log. */
 export interface AgentReply {
-  step: "find" | "judge" | "pages" | "both" | "check" | "tidy" | "index";
+  step: "find" | "judge" | "pages" | "both" | "check" | "tidy" | "index" | "fill";
   calls: { tool: string; refused: string | null }[];
 }
 
@@ -158,6 +173,9 @@ interface Work {
   start?: string[];
   missing?: string[];
   tidied?: true;
+  /** Files filled in so far, by template, and the templates it is through with. */
+  filled?: { [template: string]: FilledPage };
+  templates?: string[];
   // Only when judging has a model of its own.
   /** Documents that were compared with the others, and what was noted. */
   compared?: string[];
@@ -174,6 +192,17 @@ interface Part {
   /** The documents it is through with. */
   through: string[];
   step: AgentReply["step"];
+}
+
+/** A file being filled in. */
+interface Filling {
+  entry: TemplateEntry;
+  template: Template;
+  /** What the sections said when this conversation began, and what they say now. */
+  was: string[];
+  now: string[];
+  /** What a person wrote under headings the template does not have. */
+  others: string;
 }
 
 type ChangedDoc = (FileEntry & { state: "changed" }) | { id: string; state: "deleted" };
@@ -220,6 +249,9 @@ const isRow = (line: string | undefined) => !!line?.trimStart().startsWith("|");
 const cut = (text: string, most: number) => (text.length > most ? `${text.slice(0, most)}…` : text);
 const some = (lines: readonly string[], most: number) => [...lines.slice(0, most).map((l) => `- ${cut(l, 400)}`), ...(lines.length > most ? [`- and ${lines.length - most} more`] : [])].join("\n");
 
+/** Asked of new lines that say something holds without exception. */
+const sayForAll = (lines: readonly string[]) => (lines.length ? `\nThese lines say that something holds without exception. Look for one in the documents about it, such as a row of a table that says none, and when there is one, name those it does hold for:\n${some(lines, 10)}` : "");
+
 /** What the checker found, for the one that writes the pages: what is open, and what is only out of date. */
 function foundLines(d: Disagreement, today: string): string {
   const comes = isUpcoming(d, today);
@@ -257,10 +289,14 @@ export class VaultAgent {
   private needed = 0;
   /** The documents that changed: what the pages say from them may change too. */
   private changed = new Set<string>();
+  /** Something changed that a run may read, or is gone. */
+  private news = false;
   /** Agents searched the vault for something and got nothing. */
   private unfound = false;
   /** Citations it was asked about because their passage is in question: it says since whether they state that. */
   private asked = new Set<string>();
+  /** The file it fills in now. */
+  private filling: Filling | null = null;
   /** It was told which documents nothing leads to. */
   private askedStart = false;
 
@@ -282,6 +318,7 @@ export class VaultAgent {
       const left = part.filter((f) => !past.has(f.id));
       total += left.length;
       for (const f of part) this.changed.add(f.id);
+      this.news ||= part.some((f) => f.state !== "refused");
       const docs = left.flatMap((f): ChangedDoc[] => (f.state === "deleted" ? [{ id: f.id, state: f.state }] : f.state === "changed" && f.kind === "document" ? [f] : []));
       // A page a person edited is as they want it. What a document said that may not be read any more, whoever keeps the pages takes off them.
       this.work.done.push(...left.filter((f) => f.kind === "page" || f.state === "refused").map((f) => f.id));
@@ -302,12 +339,15 @@ export class VaultAgent {
       this.o.onProgress?.(through(), total);
       if (endedBy) break;
     }
-    if (!this.o.source.over) await this.tidy(endedBy === null);
+    if (!this.o.source.over) {
+      await this.tidy(endedBy === null);
+      if (endedBy === null) endedBy = await this.fillAll();
+    }
     const { found, settled, replaced, done, failed, start, missing } = this.work;
     // A person reads that a document is out of date as a whole, and not each of its passages as well.
     const whole = new Set(replaced.map((r) => r.docId));
     const passages = oneCorrectionEach(found.filter((d) => !d.sides.some((s) => whole.has(s.docId))));
-    return { pages: this.changedPages(), findings: [...replaced.map(replacedFinding), ...passages.map((d) => findingOf(d, this.today))], settled, done, failed, endedBy, start: start ?? (await this.lastStart()), ...(missing && { missing }) };
+    return { pages: this.changedPages(), filled: Object.values(this.work.filled ?? {}), templates: this.work.templates ?? [], findings: [...replaced.map(replacedFinding), ...passages.map((d) => findingOf(d, this.today))], settled, done, failed, endedBy, start: start ?? (await this.lastStart()), ...(missing && { missing }) };
   }
 
   /** Look at all pages together, once whatever changed was read, and leave fewer. `ask`: the model may be asked. */
@@ -339,6 +379,125 @@ export class VaultAgent {
     }
   }
 
+  /**
+   * Fill in the files that people laid out, one conversation each: a new one,
+   * one whose template changed, and any other when documents did. Says why it
+   * ended before it was through, and then the next run is told of the rest.
+   */
+  private async fillAll(): Promise<EndedBy> {
+    const through = (this.work.templates ??= []);
+    const templates = ((await this.o.source.templates?.()) ?? []).filter((t) => !through.includes(t.id));
+    let failures = 0;
+    for (const entry of templates) {
+      if (this.o.stopping?.()) throw new StoppedError("The agent was stopped between two files.");
+      if (entry.filled === null || entry.changed || this.news) {
+        const end = await this.fill(entry);
+        failures = end === "model" ? failures + 1 : 0;
+        if (end === "limit" || failures === MAX_FAILED) return end;
+        if (end) continue;
+      }
+      through.push(entry.id);
+      await this.keep();
+    }
+    return null;
+  }
+
+  private async fill(entry: TemplateEntry): Promise<EndedBy> {
+    this.forget();
+    const template = templateOf(entry.text);
+    const { sections, others } = filledIn(template, this.work.filled?.[entry.id]?.text ?? entry.filled ?? "");
+    this.filling = { entry, template, was: sections, now: [...sections], others };
+    for (const line of uncitedLines([...sections, others].join("\n"))) this.persons.add(line);
+    const part: Part = { model: this.o.model, system: FILL_SYSTEM, tools: FILL_TOOLS, through: [], step: "fill" };
+    const chat = part.model.open(part.system, part.tools);
+    try {
+      let next: string | ToolAnswer[] = await this.toFill(this.filling);
+      let reminded = entry.filled !== null && !entry.changed;
+      for (let turn = 0; turn < MAX_TURNS; turn++) {
+        const calls = await this.say(chat, next);
+        if (calls.length > 0) {
+          next = await this.answers(calls, [], part);
+          continue;
+        }
+        const empty = template.sections.flatMap((s, i) => (s.open && !this.filling!.now[i] ? [i + 1] : []));
+        if (reminded || empty.length === 0) break;
+        reminded = true;
+        next = `Nothing is written for section ${empty.join(", ")}. Search once more, under other names, and call fill where a document does say something. When none does, answer with no tool.`;
+      }
+      await this.keepFilled();
+      return null;
+    } catch (e) {
+      if (e instanceof LimitReached) return "limit";
+      if (!(e instanceof ModelAnswerError)) throw e;
+      return "model";
+    } finally {
+      chat.close();
+    }
+  }
+
+  /** What filling in begins with: what the file is to say, what it says, and what is new. */
+  private async toFill({ entry, template, was }: Filling): Promise<string> {
+    const text = was.join("\n");
+    const old = await this.overtakenOn(text);
+    const open = await this.disputedOn(text);
+    const cited = new Set(citationsOf(text).map((c) => c.docId));
+    const sections = template.sections.flatMap(({ heading, asks, open: isOpen }, i) =>
+      isOpen ? [`Section ${i + 1}: ${heading.replace(/^#+\s+/, "") || entry.title}\nAsks for: ${asks || "What its heading says."}${was[i] ? `\nSays now:\n${was[i]}` : "\nSays nothing yet."}`] : [`Heading above the next ones: ${heading.replace(/^#+\s+/, "")}`],
+    );
+    return [
+      `Today is ${this.today}.`,
+      `The file: "${entry.title}", at ${entry.path}.${template.about ? ` What it is for: ${template.about}` : ""}`,
+      template.forTeam
+        ? "Its readers are the team, so it may say what only the team can use."
+        : "Its readers may be from outside the team, who know neither it nor its documents. Leave out what only the team could follow or use: the number of a pull request, what the team pays for something itself, a spending limit it set for itself, which supplier runs something behind the product, unless a document tells customers so. Name a person only when who they are is the fact.",
+      ...(entry.filled === null ? ["The file is new."] : entry.changed ? ["The template may have changed since the file was filled in, so look at every section."] : []),
+      ...sections,
+      ...(this.work.read.length ? [`Documents read just now:\n${this.work.read.slice(0, DOCS_NAMED).map((d) => `- ${docLink(d.id, d.title)}${cited.has(d.id) ? ", which this file cites" : ""}`).join("\n")}`] : []),
+      ...(this.work.replaced.length ? [`Out of date as a whole, so the file says nothing from these:\n${this.work.replaced.map((r) => `- ${r.docId}: ${r.reason}`).join("\n")}`] : []),
+      ...(old.size ? [`These lines rest on passages that are out of date. Say what holds now instead:\n${[...old].slice(0, OLD_NAMED).map(([line, now]) => `- ${line}${now ? `\n  What holds now: ${now}` : ""}`).join("\n")}`] : []),
+      ...(open.length ? [`These lines rest on passages that documents disagree on. Take out each that states the fact in question, and leave one that says something else:\n${open.slice(0, OLD_NAMED).map((o) => `- ${o.line}\n  In question: ${o.reason}`).join("\n")}`] : []),
+    ].join("\n\n");
+  }
+
+  private async fillSection(number: number, given: string): Promise<string> {
+    const { entry, template, was, now } = this.filling!;
+    const at = number - 1;
+    if (!template.sections[at]?.open) throw new Refusal("no such section", "There is no section of this number to write.");
+    const body = withoutNotes(given).trim();
+    const wrong = sectionProblem(body);
+    if (wrong) throw new Refusal("not a section", `Nothing was saved. ${wrong}`);
+    const textsOf = await this.textsFor(`${body}\n${was[at]!}`);
+    const problems = problemsOf(body, was[at]!, this.persons, textsOf);
+    if (problems.length) throw new Refusal(countOf(problems.map((p) => p.why)), `Nothing was saved.\n${some(problems.map((p) => p.text), 10)}`);
+    await this.refuseInQuestion(body, lineKeys(was[at]!));
+    // Nor does a full section keep out what is new.
+    const had = lineKeys(was[at]!);
+    const fresh = linesOf(body).map(lineKey).filter((l) => l && !had.has(l));
+    if (!entry.changed && sectionProblem([was[at]!, ...fresh].join("\n")) === null) {
+      const gone = changedLines(was[at]!, body);
+      const free = await this.mayChange(gone, textsOf);
+      const held = gone.filter((l) => !free.has(l));
+      if (held.length) throw new Refusal("line that still holds changed", `Nothing was saved. Nothing changed about these lines, so they stay word for word:\n${some(held, 10)}`);
+    }
+    now[at] = body;
+    await this.keepFilled();
+    const [stale, forAll] = [staleLines(body, textsOf), linesForAll(body).filter((l) => !had.has(lineKey(l)))];
+    return `Saved.${stale.length ? `\nThe documents do not say this any more. Correct these lines:\n${some(stale, 10)}` : ""}${sayForAll(forAll)}`;
+  }
+
+  /** The file as it is now goes into the result, when it says anything new. */
+  private async keepFilled(): Promise<void> {
+    const { entry, template, now, others } = this.filling!;
+    await this.textsFor(now.join("\n"));
+    const body = this.withNotes(assembled(template, now, others));
+    const head = entry.filled === null ? template.head : headOf(entry.filled);
+    const text = [head, body].filter(Boolean).join("\n\n");
+    const filled = (this.work.filled ??= {});
+    if (entry.filled !== null && lineKey(entry.filled) === lineKey(text)) delete filled[entry.id];
+    else filled[entry.id] = { id: entry.page, template: entry.id, text, ...(entry.filled !== null && { base: entry.filled }) };
+    await this.keep();
+  }
+
   /** What tidying begins with: each page with how long it is and what it rests on, and the documents of this run. */
   private async toTidy(): Promise<string> {
     const live = this.livePages();
@@ -356,8 +515,11 @@ export class VaultAgent {
     for (const p of live) for (const { line, reason } of await this.disputedOn(await this.textOfPage(p.id))) if (!this.asked.has(citesOf(line))) open.push(`${p.slug}: ${line}\n  In question: ${reason}`);
     const before = await this.lastStart();
     // A page is no place to look any more, and the documents it was made from have no line.
-    const start = this.o.pages ? before : before.filter((l) => pageLinksOf(l).length === 0);
-    const beside = start.length < before.length ? await this.ledNowhereNow(start) : [];
+    const led = this.o.pages ? before : before.filter((l) => pageLinksOf(l).length === 0);
+    const beside = led.length < before.length ? await this.ledNowhereNow(led) : [];
+    // A vault may name files of its own there that are no documents.
+    const opens = await this.opens(led.flatMap(docsIn));
+    const start = led.filter((l) => docsIn(l).every(opens));
     const gone = new Set(this.work.replaced.map((r) => r.docId));
     const used = ((await this.o.source.used?.()) ?? []).filter((f) => !gone.has(f.id));
     const searched = (await this.o.source.searched?.()) ?? [];
@@ -775,6 +937,8 @@ export class VaultAgent {
         return this.report(input, text("a"), text("b"));
       case "replaced":
         return this.replaced(text("document"), text("by"), input.by_quote as string, text("reason"));
+      case "fill":
+        return this.fillSection(input.section as number, text("text"));
       case "start_page":
         return this.startPage(text("text"), (input.missing as string[] | undefined) ?? []);
       default:
@@ -877,19 +1041,10 @@ export class VaultAgent {
     if (growsTooLong(body, was)) throw new Refusal("page too long", `Nothing was saved: a page is at most ${PAGE_LINES} short lines. Keep what matters most, and leave the rest in its document.`);
     // What was there before is named when the pages are tidied, so that another change of the page is not held up by it.
     const had = lineKeys(was);
-    const open = (await this.disputedOn(body)).filter((o) => !had.has(o.line) && (o.sure || !this.asked.has(citesOf(o.line))));
-    if (open.length) {
-      for (const o of open) if (!o.sure) this.asked.add(citesOf(o.line));
-      const lines = (sure: boolean) => some(open.filter((o) => o.sure === sure).map((o) => `${o.line} Only this is in question: ${o.reason}`), 10);
-      const [all, part] = [lines(true), lines(false)];
-      throw new Refusal("fact in question", `Nothing was saved. Documents disagree on what these lines rest on, and nothing says which one stands.${all ? `\nLeave these out, or cite only the part of the passage that is not in question:\n${all}` : ""}${part ? `\nThese cite a passage that says several things, and only one of them is in question. Leave out a line that states that one. Every other line holds: keep it, and send it again word for word:\n${part}` : ""}`);
-    }
+    await this.refuseInQuestion(body, had);
     const cut = await this.cutFrom(id, was, body, base, textsOf, why);
     if (!this.livePage(id) && isMostlyOne(sourcesOf(body))) throw new Refusal("one document says it all", "Nothing was made: all or nearly all of this page is what one document says, and its reader can open that one. Make a page when a topic is spread over several documents: search for the others, and cite them.");
-    const text = markPage(body, [], new Set(), this.today, (c) => {
-      const doc = this.files.get(c.docId);
-      return !!doc && isUnaccepted(doc, c.quote);
-    }).body;
+    const text = this.withNotes(body);
     const others = !this.livePage(id) && !body.includes("[[") && this.livePages().length > 0;
     this.leaveOut(slug, cut, why);
     const before = this.pages.get(id);
@@ -899,7 +1054,26 @@ export class VaultAgent {
     const stale = staleLines(body, textsOf);
     const old = [...(await this.overtakenOn(body)).keys()];
     const forAll = linesForAll(body).filter((l) => !had.has(lineKey(l)));
-    return `Saved: page ${id}, name ${slug}.${stale.length ? `\nThe documents do not say this any more. Correct these lines, or move them to History:\n${some(stale, 10)}` : ""}${old.length ? `\nThese lines rest on passages that were found to be out of date. Say what holds now, or move them to History:\n${some(old, 10)}` : ""}${forAll.length ? `\nThese lines say that something holds without exception. Look for one in the documents about it, such as a row of a table that says none, and when there is one, name those it does hold for:\n${some(forAll, 10)}` : ""}${others ? "\nIt links to no other page. If one is related, end this page with See also: [[its name]], and add this page to that one's line." : ""}`;
+    return `Saved: page ${id}, name ${slug}.${stale.length ? `\nThe documents do not say this any more. Correct these lines, or move them to History:\n${some(stale, 10)}` : ""}${old.length ? `\nThese lines rest on passages that were found to be out of date. Say what holds now, or move them to History:\n${some(old, 10)}` : ""}${sayForAll(forAll)}${others ? "\nIt links to no other page. If one is related, end this page with See also: [[its name]], and add this page to that one's line." : ""}`;
+  }
+
+  /** No new line states what documents disagree on. `had`: the lines that were there. */
+  private async refuseInQuestion(body: string, had: ReadonlySet<string>): Promise<void> {
+    const open = (await this.disputedOn(body)).filter((o) => !had.has(o.line) && (o.sure || !this.asked.has(citesOf(o.line))));
+    if (open.length) {
+      for (const o of open) if (!o.sure) this.asked.add(citesOf(o.line));
+      const lines = (sure: boolean) => some(open.filter((o) => o.sure === sure).map((o) => `${o.line} Only this is in question: ${o.reason}`), 10);
+      const [all, part] = [lines(true), lines(false)];
+      throw new Refusal("fact in question", `Nothing was saved. Documents disagree on what these lines rest on, and nothing says which one stands.${all ? `\nLeave these out, or cite only the part of the passage that is not in question:\n${all}` : ""}${part ? `\nThese cite a passage that says several things, and only one of them is in question. Leave out a line that states that one. Every other line holds: keep it, and send it again word for word:\n${part}` : ""}`);
+    }
+  }
+
+  /** With a note above each line that rests on a change nobody has accepted yet. */
+  private withNotes(body: string): string {
+    return markPage(body, [], new Set(), this.today, (c) => {
+      const doc = this.files.get(c.docId);
+      return !!doc && isUnaccepted(doc, c.quote);
+    }).body;
   }
 
   /**

@@ -45,6 +45,21 @@ export interface Searched {
   found: boolean;
 }
 
+/** A file that people laid out for the dream to fill in. */
+export interface TemplateEntry {
+  /** The template's id. It is no document: the run is told what it says here, and cites nothing from it. */
+  id: string;
+  title: string;
+  text: string;
+  /** Where the file goes that is filled from it. */
+  path: string;
+  /** The template changed since its file was filled last, or a run ended before it came to it. */
+  changed?: true;
+  /** The page's id of that file, and what it says now. Null when it was not made yet. */
+  page: string;
+  filled: string | null;
+}
+
 /** A disagreement found on an earlier run that nobody has settled, seen from one of its documents. */
 export interface OpenFinding {
   id: string;
@@ -114,6 +129,8 @@ export type AgentSource = Pick<VaultSource, "pages" | "changes" | "folder" | "se
   used?(): Promise<UsedFile[]>;
   /** What agents searched it for, what gave nothing first. Left out where nobody keeps it. */
   searched?(): Promise<Searched[]>;
+  /** The files that people laid out for the dream. Left out where there are none. */
+  templates?(): Promise<TemplateEntry[]>;
   /** Nothing is asked of a model any more: the run gives what it has. */
   over?: true;
 };
@@ -172,6 +189,12 @@ export class VaultSource {
   async searched(): Promise<Searched[]> {
     const response = await this.get("/searched");
     return response.status === 404 ? [] : (await this.answer<{ searches: Searched[] }>(response, "listed")).searches;
+  }
+
+  /** The files that people laid out for the dream to fill in. A vault that has no such thing has none. */
+  async templates(): Promise<TemplateEntry[]> {
+    const response = await this.get("/templates");
+    return response.status === 404 ? [] : (await this.answer<{ templates: TemplateEntry[] }>(response, "listed")).templates;
   }
 
   /** What is right inside a folder, one part of it. */

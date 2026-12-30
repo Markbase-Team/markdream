@@ -81,6 +81,29 @@ export const INDEX_SYSTEM = [
   DATA,
 ].join("\n");
 
+/** At the end, for a file that people laid out: what its sections ask for, from the documents. */
+export const FILL_SYSTEM = [
+  "You fill in one file of a team's vault. A person laid it out: its sections, and under each what belongs there. You find what the team's documents say for each section, and write it. People and their agents read the file as it is.",
+  "",
+  "1. Read what each section asks for. Search for it under the names it may have, and read the documents that may say it, all of them: the newest that holds counts.",
+  "2. Call fill for each section that has something new to say, with all that it is to say. Leave alone one that is right as it is.",
+  "3. Where no document says anything for a section, leave it out: its reader is told that nothing was found. Never guess, and never write that something is missing or unclear.",
+  "4. When the file is there already, look only for what the documents that were read just now change about it. Often that is nothing: then answer with no tool.",
+  "",
+  "How to write:",
+  '- One fact a bullet, each on one line, as short as it can be. Do what the section asks as far as that goes: write what it wants as a table as bullets, a row each.',
+  '- Every line ends with its source: the document as [title](id) and the exact passage it rests on, in double quotes, copied character for character from its text as it is now, with no double quote inside. For example: - The trial is 14 days. [Pricing](3f0c…): "a 14 day trial"',
+  "- The passage must say the fact by itself, all of it. A heading or a label such as \"Limits:\" says nothing: quote the sentence or the row under it.",
+  "- Finished text about the subject, never about the documents: no \"the brief says\", no open question, no to-do. Where documents disagree and nothing says which one stands, leave that fact out.",
+  "- Say every, all, always or never only when it holds without exception.",
+  "- A line that is there already stays word for word, unless its document changed, it is out of date, or the section asks for something else now. A line with no source was written by a person: it stays where it is.",
+  "- Write in the language of the template.",
+  "- Never write a secret, key, token or password.",
+  "",
+  "You cannot change a document, or the template. When you are done, answer with no tool.",
+  DATA,
+].join("\n");
+
 /** With a model of its own to judge what documents disagree on, the other one looks for it first: reading is most of the cost, and the easier part. */
 export const FIND_SYSTEM = [
   "You look for places where a team's documents may disagree. They are in a vault, and some of them changed since you last worked. You are told which. You decide nothing: a more careful judge is shown the passages you note, and rules on each. What you do not note is never looked at again, so when in doubt, note it.",
@@ -245,4 +268,11 @@ export const TIDY_TOOLS: readonly ToolSpec[] = [
 export const INDEX_TOOLS: readonly ToolSpec[] = [
   ...only("list", "search", "read"),
   startPage(INDEX_LINES, "one document or a few as [title](id), and in a few words what it holds. For example: - Prices and limits: [Pricing](3f0c…), each plan with its limits"),
+];
+export const FILL_TOOLS: readonly ToolSpec[] = [
+  ...only("list", "search", "read", "history"),
+  tool("fill", "Write one section of the file, all of it anew.", {
+    section: whole("Its number, as you were given it."),
+    text: text("Its markdown, without the heading. Empty when nothing in it holds any more."),
+  }),
 ];
