@@ -66,6 +66,8 @@ export interface AgentResult {
   settled: string[];
   /** The files on the list of changes that it is through with. The next run is told the others again. */
   done: string[];
+  /** How many of them are documents that changed: the others are pages, and files that are gone. */
+  read: number;
   /** Documents it tried and did not finish. */
   failed: { id: string; error: string }[];
   endedBy: EndedBy;
@@ -372,7 +374,7 @@ export class VaultAgent {
     // A person reads that a document is out of date as a whole, and not each of its passages as well.
     const whole = new Set(replaced.map((r) => r.docId));
     const passages = oneCorrectionEach(found.filter((d) => !d.sides.some((s) => whole.has(s.docId))));
-    return { pages: this.changedPages(), filled: Object.values(this.work.filled ?? {}), templates: this.work.templates ?? [], findings: [...replaced.map(replacedFinding), ...passages.map((d) => findingOf(d, this.today))], settled, done, failed, endedBy, start: start ?? (await this.lastStart()), ...(missing && { missing }) };
+    return { pages: this.changedPages(), filled: Object.values(this.work.filled ?? {}), templates: this.work.templates ?? [], findings: [...replaced.map(replacedFinding), ...passages.map((d) => findingOf(d, this.today))], settled, done, read: this.work.read.length, failed, endedBy, start: start ?? (await this.lastStart()), ...(missing && { missing }) };
   }
 
   /** Look at all pages together, once whatever changed was read, and leave fewer. `ask`: the model may be asked. */
@@ -680,7 +682,9 @@ export class VaultAgent {
     const page = [...this.pages.values()].find((p) => !p.deleted && slugIn(p.path) === START_SLUG);
     const lines = page ? linesOf((await this.fileOf(page.id))?.text ?? "") : [];
     const at = lines.indexOf(START_HEADING);
-    return at === -1 ? [] : lines.slice(at + 1).filter((l) => l.startsWith("- ")).map(unmarked);
+    // What stands under other headings is for a person.
+    const end = lines.findIndex((l, i) => i > at && l.startsWith("## "));
+    return at === -1 ? [] : lines.slice(at + 1, end === -1 ? undefined : end).filter((l) => l.startsWith("- ")).map(unmarked);
   }
 
   private async startPage(text: string, missing: readonly string[]): Promise<string> {

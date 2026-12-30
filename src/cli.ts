@@ -220,7 +220,7 @@ async function markbaseDream(agent: MakeAgent, base: string, name: string | unde
   if (result.done.length + result.failed.length === 0 && !result.endedBy) console.log("Nothing changed since the last dream.");
   else {
     const { pages, documents, findings } = saved.changes;
-    console.log(`\nThrough with ${n(result.done.length, "document")}, for $${cost.toFixed(2)}. ${n(pages.length, "page")} changed, ${n(documents.length, "document")} corrected, ${n(findings.length, "new finding")}.`);
+    console.log(`\nThrough with ${n(result.read, "document")}, for $${cost.toFixed(2)}. ${n(pages.length, "page")} changed, ${n(documents.length, "document")} corrected, ${n(findings.length, "new finding")}.`);
     for (const d of documents) console.log(`  Corrected ${d.title}. Accept or reject it at ${base}/dashboard/documents/${d.id}`);
   }
   console.log(`See the vault at ${base}/dashboard/documents?vault=${vault.id}`);

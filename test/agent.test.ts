@@ -717,7 +717,7 @@ describe("the agent", () => {
       agent.tidies = [[() => [["start_page", { text: "- Read: [D0](d0)\n- Not yet: [D29](d29)" }]]]];
       // A dollar a request, two for eight documents: a second eight would leave nothing for the index.
       const r = await run(3.5);
-      assert.deepEqual([r.result.endedBy, r.result.done.length, r.cost], ["limit", 8, 4]);
+      assert.deepEqual([r.result.endedBy, r.result.done.length, r.result.read, r.cost], ["limit", 8, 8, 4]);
       assert.deepEqual(r.result.start, ["- Read: [D0](d0)", "- Not yet: [D29](d29)"]);
       const [told] = agent.toldToTidy[0]!;
       assert.match(told!, /Not read yet:\n- \[D8\]\(d8\) begins: "x8"\n[^]*- \[D29\]\(d29\) begins: "x29"/);
@@ -750,7 +750,7 @@ describe("the agent", () => {
       t.keeper.changed.push({ id: "d3", state: "deleted" });
       t.keeper.documents.set("d4", { title: "D4", text: "Beside." });
       t.keeper.listed = ["d1", "d4", "d8"];
-      t.keeper.pages.set("p1", { title: "Seats", text: `- Seats: 5. [D4](d4): "Beside."${TOO}` }).set("s1", { title: "__index__", text: "## Where to look\n\n- Seats: [[seats]]\n- Said: [D8](d8)" });
+      t.keeper.pages.set("p1", { title: "Seats", text: `- Seats: 5. [D4](d4): "Beside."${TOO}` }).set("s1", { title: "__index__", text: "## Where to look\n\n- Seats: [[seats]]\n- Said: [D8](d8)\n\n## Only you can say\n\n- Who pays? See [D8](d8)." });
       agent.scripts = [[
         ({ text }) => {
           assert.doesNotMatch(text, /page|d3/i);
