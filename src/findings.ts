@@ -15,6 +15,17 @@ const targetsOf = (side: DisagreementSide): FindingTarget[] =>
     ...(side.unaccepted ? { unaccepted: true } : {}),
   }));
 
+/** Which documents are out of date, by the findings that are open: all of one, or a part. */
+export function outOfDateBy(findings: readonly Finding[]): (docId: string) => "all" | "part" | null {
+  const stale = new Map<string, "all" | "part">();
+  for (const f of findings) {
+    // A change whose day has not come is none yet.
+    if (f.kind !== "outdated" || f.from) continue;
+    for (const t of f.targets) if (stale.get(t.id) !== "all") stale.set(t.id, t.anchor === null ? "all" : "part");
+  }
+  return (id) => stale.get(id) ?? null;
+}
+
 /** Two documents that disagree, as a finding. `today`: a day that has come is not told any more. */
 export function findingOf(d: Disagreement, today: string): Finding {
   const evidence = d.sides.filter((s) => s.role === "cause").map((s): FindingPlace => ({ in: "document", id: s.docId, title: s.title, anchor: s.anchor }));

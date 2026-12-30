@@ -13,7 +13,7 @@ import { schemaProblem } from "../schema.ts";
 import { SourceRefusal, type FileEntry, type AgentSource, type OpenFinding, type PageEntry, type SourceFile } from "../sources/vault.ts";
 import type { Disagreement, Finding } from "../types.ts";
 import { AGENT_SYSTEM, FIND_SYSTEM, FIND_TOOLS, JUDGE_SYSTEM, JUDGE_TOOLS, PAGES_SYSTEM, PAGES_TOOLS, TIDY_SYSTEM, TIDY_TOOLS, TOOLS } from "./prompt.ts";
-import { changedLines, docLink, docsIn, growsTooLong, isTooLong, lostWithout, lostWithoutPerson, missingProblem, pageLinksOf, overtakenLines, PAGE_LINES, problemsOf, relinked, sourcesOf, staleLines, startNow, startProblem, uncitedLines, rewritten, withoutNotes, type CitedTexts, type LeadsTo } from "./rules.ts";
+import { changedLines, docLink, docsIn, growsTooLong, isTooLong, lostWithout, lostWithoutPerson, linesForAll, missingProblem, pageLinksOf, overtakenLines, PAGE_LINES, problemsOf, relinked, sourcesOf, staleLines, startNow, startProblem, uncitedLines, unmarked, rewritten, withoutNotes, type CitedTexts, type LeadsTo } from "./rules.ts";
 
 // The dream as an agent. It is told which documents changed, looks at what it
 // chooses, and writes its pages and what it found into the run. It changes
@@ -481,11 +481,11 @@ export class VaultAgent {
     const page = [...this.pages.values()].find((p) => !p.deleted && slugIn(p.path) === START_SLUG);
     const lines = page ? linesOf((await this.fileOf(page.id))?.text ?? "") : [];
     const at = lines.indexOf(START_HEADING);
-    return at === -1 ? [] : lines.slice(at + 1).filter((l) => l.startsWith("- "));
+    return at === -1 ? [] : lines.slice(at + 1).filter((l) => l.startsWith("- ")).map(unmarked);
   }
 
   private async startPage(text: string, missing: readonly string[]): Promise<string> {
-    const lines = linesOf(text).map((l) => l.trim()).filter(Boolean);
+    const lines = linesOf(text).map((l) => unmarked(l).trim()).filter(Boolean);
     const live = new Set(this.livePages().map((p) => p.slug));
     const none = missing.map((m) => m.trim()).filter(Boolean);
     const problem = startProblem(lines, (slug) => live.has(slug), await this.opens(lines.flatMap(docsIn))) ?? missingProblem(none);
@@ -861,7 +861,8 @@ export class VaultAgent {
     await this.keep();
     const stale = staleLines(body, textsOf);
     const old = [...(await this.overtakenOn(body)).keys()];
-    return `Saved: page ${id}, name ${slug}.${stale.length ? `\nThe documents do not say this any more. Correct these lines, or move them to History:\n${some(stale, 10)}` : ""}${old.length ? `\nThese lines rest on passages that were found to be out of date. Say what holds now, or move them to History:\n${some(old, 10)}` : ""}${others ? "\nIt links to no other page. If one is related, end this page with See also: [[its name]], and add this page to that one's line." : ""}`;
+    const forAll = linesForAll(body).filter((l) => !had.has(lineKey(l)));
+    return `Saved: page ${id}, name ${slug}.${stale.length ? `\nThe documents do not say this any more. Correct these lines, or move them to History:\n${some(stale, 10)}` : ""}${old.length ? `\nThese lines rest on passages that were found to be out of date. Say what holds now, or move them to History:\n${some(old, 10)}` : ""}${forAll.length ? `\nThese lines say that something holds without exception. Look for one in the documents about it, such as a row of a table that says none, and when there is one, name those it does hold for:\n${some(forAll, 10)}` : ""}${others ? "\nIt links to no other page. If one is related, end this page with See also: [[its name]], and add this page to that one's line." : ""}`;
   }
 
   /**

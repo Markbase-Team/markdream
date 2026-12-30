@@ -56,6 +56,28 @@ describe("the agent", () => {
     return answers[at]!.text;
   };
 
+  it("asks for an exception to a new line that says something holds for all", async () => {
+    doc("d1", "Every account gets a credit.\n\nSeats: 5.");
+    const all = '- Every account gets a credit. [D1](d1): "Every account gets a credit."';
+    const seats = '- Seats: 5. [D1](d1): "Seats: 5."';
+    agent.scripts = [[
+      () => [["read", { id: "d1" }]],
+      () => [["write_page", { page: "", slug: "credit", title: "Credit", text: `${all}\n${seats}${TOO}` }]],
+      ({ answers }) => {
+        assert.match(answers[0]!.text, /holds without exception\..*those it does hold for:\n- - Every account[^\n]*$/m);
+        assert.doesNotMatch(answers[0]!.text, /- Seats/);
+        return [["edit_page", { page: /page (\S+), name/.exec(answers[0]!.text)![1]!, old: "- Seats: 5.", new: "- Seats of a team: 5." }]];
+      },
+      ({ answers }) => {
+        // It is said once: the line was there already.
+        assert.match(answers[0]!.text, /^Saved/);
+        assert.doesNotMatch(answers[0]!.text, /without exception/);
+        return [["done", { document: "d1" }]];
+      },
+    ]];
+    assert.equal(live(await run()).length, 1);
+  });
+
   it("makes a page from what changed, and gives what it is through with", async () => {
     doc("d1", "The trial is 14 days.\n\nOther words.");
     t.keeper.changed.push({ id: "secret", state: "refused" }, { id: "p0" });
@@ -735,11 +757,11 @@ describe("the agent", () => {
         .set("p6", { title: "Away", text: cited(1, "d9") })
         .set("p7", { title: "Binned", text: "x" });
       t.keeper.trashed.add("p7");
-      startOf("## Where to look\n- Binned: [[binned]]\n- Seats: [[one]]\n- Put: [[put]]\n- Away: [[away]]\n- Old: [D7](d7)");
+      startOf("## Where to look\n- Binned: [[binned]]\n- Seats: [[one]]\n- Put: [[put]]\n- Away: [[away]]\n- Old: [D7](d7)\n- Too: [D1](d1) (partly out of date)");
       agent.tidies = [[() => [["archive_page", { page: "p5" }], ["archive_page", { page: "p6" }]], () => new ModelAnswerError("Busy.")]];
       const r = await run();
       assert.deepEqual(r.result.pages.filter((p) => p.status !== "live").map((p) => p.id).sort(), ["p1", "p5", "p6"]);
-      assert.deepEqual(r.result.start, ["- Seats: [D1](d1)", "- Put: [D2](d2)", "- Sams: [[sams]]", "- Lost: [[lost]]", "- Two: [[two]]"]);
+      assert.deepEqual(r.result.start, ["- Seats: [D1](d1)", "- Put: [D2](d2)", "- Too: [D1](d1)", "- Sams: [[sams]]", "- Lost: [[lost]]", "- Two: [[two]]"]);
       assert.deepEqual(live(r).map((p) => [p.id, p.text]), [["p3", `${cited(1)}${TOO}\nSee D1 and the seats. [D1](d1): "Seats: 5."\n`]]);
       assert.equal(r.result.endedBy, null);
     });
