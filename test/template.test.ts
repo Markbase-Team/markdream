@@ -43,7 +43,7 @@ describe("a template", () => {
   });
 
   it("may have no headings, or only a title, or several titles", () => {
-    assert.deepEqual(templateOf("What we sell."), { head: "", about: "", forTeam: false, sections: [{ heading: "", asks: "What we sell.", open: true }] });
+    assert.deepEqual(templateOf("What we sell."), { head: "", about: "", forTeam: false, most: 12, sections: [{ heading: "", asks: "What we sell.", open: true }] });
     assert.deepEqual(templateOf("---\nreaders: outside\n---\nFor all.\n\n# About\nWhat we sell.").sections, [{ heading: "# About", asks: "For all.\nWhat we sell.", open: true }]);
     assert.equal(templateOf("---\nreaders: outside\n---\n# About").head, "");
     assert.deepEqual(templateOf("Above.\n\n# A\n# B").sections.map((s) => s.heading), ["# A", "# B"]);
@@ -73,9 +73,15 @@ describe("a template", () => {
   });
 
   it("has sections of a few lines, with no headings of their own", () => {
-    assert.equal(sectionProblem("- One."), null);
-    assert.match(sectionProblem("### More\n- One.")!, /write none: ### More/);
-    assert.match(sectionProblem('- X. [D](d1): "X."\n'.repeat(SECTION_LINES + 1))!, /at most 12 lines/);
+    assert.equal(sectionProblem("- One.", SECTION_LINES), null);
+    assert.match(sectionProblem("### More\n- One.", SECTION_LINES)!, /write none: ### More/);
+    assert.match(sectionProblem('- X. [D](d1): "X."\n'.repeat(SECTION_LINES + 1), SECTION_LINES)!, /at most 12 lines/);
+  });
+
+  it("says how long its sections may be", () => {
+    const most = (lines: string) => templateOf(`---\nlines: ${lines}\n---\n## A`).most;
+    assert.deepEqual([most("60"), most("5000"), most("0"), most("many"), templateOf("## A").most], [60, 100, 12, 12, 12]);
+    assert.equal(templateOf("---\nlines: 60\n---\n## A").head, "");
   });
 });
 
@@ -119,6 +125,24 @@ describe("filling in a file", () => {
     assert.match(told!, /Section 5: From the team\nAsks for: What its heading says\./);
     assert.match(told!, /Documents read just now:\n- \[D1\]\(d1\)$/m);
     assert.match(asked!, /Nothing is written for section 4, 5\. Search once more/);
+  });
+
+  it("keeps a list of decisions, with those that were replaced under History", async () => {
+    doc("d1", "On 3 May we chose Vercel, because deploys take a minute.");
+    const chose = '- 2026-05-03: Host on Vercel. Why: deploys take a minute. [D1](d1): "On 3 May we chose Vercel" [D1](d1): "because deploys take a minute"';
+    const before = chose.replace("Host on Vercel", "Host on Railway").replaceAll("Vercel", "Railway");
+    const text = `## Decisions\n\n${before}\n\n## History\n\nNothing found yet.`;
+    keeper.templates = [template("t1", { text: "---\nlines: 60\n---\n## Decisions\nNewest first.\n\n## History\nWhat was replaced.", filled: text })];
+    const said: string[] = [];
+    // The document does not say the old one any more, so only History may keep it.
+    const old = `${before.replace("Why:", "Replaced by Vercel on 2026-05-03. Why:")}`;
+    keeper.old.set("0", "On 3 May we chose Railway, because deploys take a minute.");
+    agent.fills = [[() => [["read", { id: "d1", version: "0" }]], fills(1, `${chose}\n${old}`), (last) => (said.push(last.text), [["fill", { section: 1, text: chose }], ["fill", { section: 2, text: old }]]), heard(said)]];
+    const r = await run();
+    assert.match(agent.toldToFill[0]![0]!, /A section has at most 60 lines\./);
+    assert.match(said[0]!, /only a line under History may cite it/);
+    assert.equal(r.filled[0]!.text, `## Decisions\n\n${chose}\n\n## History\n\n${old}`);
+    assert.doesNotMatch(said[1]!, /do not say this any more/);
   });
 
   it("refuses what is no section, has no source, or is in question", async () => {

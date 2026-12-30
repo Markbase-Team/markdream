@@ -24,6 +24,8 @@ export interface Template {
   about: string;
   /** Its readers know the team, so it may say what only the team can use. */
   forTeam: boolean;
+  /** Lines a section may have at most, not counting a person's own. */
+  most: number;
   sections: Section[];
 }
 
@@ -31,8 +33,9 @@ export interface Template {
 const NOTHING = { en: "Nothing found yet.", zh: "还没有找到相关内容。" };
 const isNothing = (line: string) => Object.values(NOTHING).includes(lineKey(line));
 
-/** Lines of one section, and characters without its citations. */
+/** Lines of one section, unless its template says another number (`lines: 60`), as one that lists things does. */
 export const SECTION_LINES = 12;
+const MOST_LINES = 100;
 
 const HEADING = /^(#{1,6})\s+\S/;
 const levelOf = (heading: string) => HEADING.exec(heading)?.[1]!.length ?? 0;
@@ -61,16 +64,17 @@ export function headOf(text: string): string {
   return end === -1 ? "" : lines.slice(0, end + 1).join("\n");
 }
 
-/** A template's front matter for its file: without the line that says who the readers are, and none when that was all. */
+/** A template's front matter for its file: without the lines that say who the readers are and how long it may be, and none when that was all. */
 function headFor(text: string): string {
-  const lines = linesOf(headOf(text)).filter((l) => !/^readers\s*:/.test(l));
+  const lines = linesOf(headOf(text)).filter((l) => !/^(?:readers|lines)\s*:/.test(l));
   return lines.slice(1, -1).some((l) => l.trim()) ? lines.join("\n") : "";
 }
 
 export function templateOf(text: string): Template {
   const { frontmatter, body } = splitFrontmatter(text);
   const [top, ...rest] = partsOf(body);
-  const base = { head: headFor(text), forTeam: frontmatter.readers === "team" };
+  const lines = Number(frontmatter.lines);
+  const base = { head: headFor(text), forTeam: frontmatter.readers === "team", most: Number.isInteger(lines) && lines > 0 ? Math.min(lines, MOST_LINES) : SECTION_LINES };
   // One title above everything is the file's, and what stands under it is what the file is for.
   const titled = rest.length > 0 && levelOf(rest[0]!.heading) === 1 && rest.every((p, i) => i === 0 || levelOf(p.heading) > 1);
   const above = [top!, ...(titled ? [rest[0]!] : [])];
@@ -107,10 +111,10 @@ export function fileOf(template: Template, sections: readonly string[], others: 
 }
 
 /** Why a section may not say this whatever it cites, or null. */
-export function sectionProblem(text: string): string | null {
+export function sectionProblem(text: string, most: number): string | null {
   const lines = linesOf(text).filter((l) => l.trim());
   const heading = lines.find((l) => HEADING.test(l));
   if (heading) return `The template has the headings, so write none: ${heading}`;
-  if (lines.filter((l) => citationsOf(l).length > 0).length > SECTION_LINES) return `A section has at most ${SECTION_LINES} lines. Keep what matters most.`;
+  if (lines.filter((l) => citationsOf(l).length > 0).length > most) return `A section has at most ${most} lines. Keep what matters most.`;
   return null;
 }

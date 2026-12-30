@@ -437,7 +437,7 @@ export class VaultAgent {
 
   /** What filling in begins with: what the file is to say, what it says, and what is new. */
   private async toFill({ entry, template, was }: Filling): Promise<string> {
-    const text = was.join("\n");
+    const text = template.sections.map((s, i) => `${s.heading}\n${was[i]!}`).join("\n");
     const old = await this.overtakenOn(text);
     const open = await this.disputedOn(text);
     const cited = new Set(citationsOf(text).map((c) => c.docId));
@@ -450,6 +450,7 @@ export class VaultAgent {
       template.forTeam
         ? "Its readers are the team, so it may say what only the team can use."
         : "Its readers may be from outside the team, who know neither it nor its documents. Leave out what only the team could follow or use: the number of a pull request, what the team pays for something itself, a spending limit it set for itself, which supplier runs something behind the product, unless a document tells customers so. Name a person only when who they are is the fact.",
+      `A section has at most ${template.most} lines.`,
       ...(entry.filled === null ? ["The file is new."] : entry.changed ? ["The template may have changed since the file was filled in, so look at every section."] : []),
       ...sections,
       ...(this.work.read.length ? [`Documents read just now:\n${this.work.read.slice(0, DOCS_NAMED).map((d) => `- ${docLink(d.id, d.title)}${cited.has(d.id) ? ", which this file cites" : ""}`).join("\n")}`] : []),
@@ -464,16 +465,18 @@ export class VaultAgent {
     const at = number - 1;
     if (!template.sections[at]?.open) throw new Refusal("no such section", "There is no section of this number to write.");
     const body = withoutNotes(given).trim();
-    const wrong = sectionProblem(body);
+    const wrong = sectionProblem(body, template.most);
     if (wrong) throw new Refusal("not a section", `Nothing was saved. ${wrong}`);
     const textsOf = await this.textsFor(`${body}\n${was[at]!}`);
-    const problems = problemsOf(body, was[at]!, this.persons, textsOf);
+    // With its heading: under History a line may say what held once.
+    const placed = `${template.sections[at].heading}\n\n${body}`;
+    const problems = problemsOf(placed, was[at]!, this.persons, textsOf);
     if (problems.length) throw new Refusal(countOf(problems.map((p) => p.why)), `Nothing was saved.\n${some(problems.map((p) => p.text), 10)}`);
-    await this.refuseInQuestion(body, lineKeys(was[at]!));
+    await this.refuseInQuestion(placed, lineKeys(was[at]!));
     // Nor does a full section keep out what is new.
     const had = lineKeys(was[at]!);
     const fresh = linesOf(body).map(lineKey).filter((l) => l && !had.has(l));
-    if (!entry.changed && sectionProblem([was[at]!, ...fresh].join("\n")) === null) {
+    if (!entry.changed && sectionProblem([was[at]!, ...fresh].join("\n"), template.most) === null) {
       const gone = changedLines(was[at]!, body);
       const free = await this.mayChange(gone, textsOf);
       const held = gone.filter((l) => !free.has(l));
@@ -481,7 +484,7 @@ export class VaultAgent {
     }
     now[at] = body;
     await this.keepFilled();
-    const [stale, forAll] = [staleLines(body, textsOf), linesForAll(body).filter((l) => !had.has(lineKey(l)))];
+    const [stale, forAll] = [staleLines(placed, textsOf), linesForAll(placed).filter((l) => !had.has(lineKey(l)))];
     return `Saved.${stale.length ? `\nThe documents do not say this any more. Correct these lines:\n${some(stale, 10)}` : ""}${sayForAll(forAll)}`;
   }
 
