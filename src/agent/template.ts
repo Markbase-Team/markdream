@@ -29,10 +29,6 @@ export interface Template {
   sections: Section[];
 }
 
-/** What a section says when no document says anything for it, in the language of its template. Code writes it, and takes it off. */
-const NOTHING = { en: "Nothing found yet.", zh: "还没有找到相关内容。" };
-const isNothing = (line: string) => Object.values(NOTHING).includes(lineKey(line));
-
 /** Lines of one section, unless its template says another number (`lines: 60`), as one that lists things does. */
 export const SECTION_LINES = 12;
 const MOST_LINES = 100;
@@ -90,7 +86,7 @@ export function templateOf(text: string): Template {
 
 /** What a file says now under each section of its template. `others`: what a person wrote under headings the template does not have. */
 export function filledIn(template: Template, text: string): { sections: string[]; others: string } {
-  const parts = partsOf(withoutNotes(splitFrontmatter(text).body)).map((p) => ({ ...p, text: linesOf(p.text).filter((l) => !isNothing(l)).join("\n").trim() }));
+  const parts = partsOf(withoutNotes(splitFrontmatter(text).body));
   const sections = template.sections.map(({ heading }) => {
     const at = parts.findIndex((p) => lineKey(p.heading) === lineKey(heading));
     return at === -1 ? "" : parts.splice(at, 1)[0]!.text;
@@ -103,10 +99,14 @@ export function filledIn(template: Template, text: string): { sections: string[]
   return { sections, others: others.join("\n\n") };
 }
 
-/** The file, without its front matter. */
+/** The file, without its front matter. A section with nothing to say is not in it, nor is a heading with nothing under it: "" when that is all. */
 export function fileOf(template: Template, sections: readonly string[], others: string): string {
-  const nothing = /\p{Script=Han}/u.test(template.sections.map((s) => s.heading + s.asks).join("")) ? NOTHING.zh : NOTHING.en;
-  const parts = template.sections.map(({ heading, open }, i) => [heading, sections[i] || (open ? nothing : "")].filter(Boolean).join("\n\n"));
+  const headings = template.sections.map((s) => s.heading);
+  const parts = headings.flatMap((heading, i) => {
+    const next = headings.findIndex((h, j) => j > i && levelOf(h) <= levelOf(heading));
+    const says = sections.slice(i, next === -1 ? undefined : next).some(Boolean);
+    return says ? [[heading, sections[i]].filter(Boolean).join("\n\n")] : [];
+  });
   return [...parts, others].filter(Boolean).join("\n\n");
 }
 

@@ -57,11 +57,13 @@ describe("a template", () => {
     assert.deepEqual([headOf("---\na: b"), headOf("---\na: b\n...\nText"), headOf("Text")], ["", "---\na: b\n...", ""]);
   });
 
-  it("says where nothing was found, in its own language, and takes that off again", () => {
-    const [en, zh] = [templateOf("## Plans\nPrices."), templateOf("## 套餐\n价格。")];
-    assert.equal(fileOf(en, [""], ""), "## Plans\n\nNothing found yet.");
-    assert.equal(fileOf(zh, [""], ""), "## 套餐\n\n还没有找到相关内容。");
-    assert.deepEqual(filledIn(zh, fileOf(zh, [""], "")), { sections: [""], others: "" });
+  it("leaves out a section with nothing to say, and a heading with nothing under it", () => {
+    const t = templateOf("# All\n\n## Plans\nPrices.\n\n## Questions\n\n### Ours\n\n### Theirs\n\n## Trial");
+    const [none, theirs] = [["", "", "", "", "", ""], ["", "", "", "", "- One.", ""]];
+    assert.equal(fileOf(t, none, ""), "");
+    assert.equal(fileOf(t, none, "Mine."), "Mine.");
+    assert.equal(fileOf(t, theirs, ""), "# All\n\n## Questions\n\n### Theirs\n\n- One.");
+    assert.deepEqual(filledIn(t, fileOf(t, theirs, "")), { sections: theirs, others: "" });
   });
 
   it("keeps what a person wrote where the template has no section", () => {
@@ -113,12 +115,12 @@ describe("filling in a file", () => {
   /** What the last answer said, then the end. */
   const heard = (into: string[]): Turn => ({ text }) => (into.push(text), []);
 
-  it("writes a new file from what the documents say, and says where nothing was found", async () => {
+  it("writes a new file from what the documents say, and has no heading where there is nothing", async () => {
     keeper.templates = [template("t1", { text: LAID_OUT })];
     agent.fills = [[fills(2, `${TEAM}\n${PRO}`), () => [], () => []]];
     const r = await run();
     assert.deepEqual(r.templates, ["t1"]);
-    assert.deepEqual(r.filled, [{ id: "page-t1", template: "t1", text: `---\ntype: page\n---\n\n# Pricing\n\n## Plans\n\n${TEAM}\n${PRO}\n\n## Questions\n\n### From customers\n\nNothing found yet.\n\n### From the team\n\nNothing found yet.` }]);
+    assert.deepEqual(r.filled, [{ id: "page-t1", template: "t1", text: `---\ntype: page\n---\n\n# Pricing\n\n## Plans\n\n${TEAM}\n${PRO}` }]);
     const [told, , asked] = agent.toldToFill[0]!;
     assert.match(told!, /The file: "Pricing", at Wiki\/Pricing\.md\. What it is for: What each plan costs\.\n\nIts readers are the team/);
     assert.match(told!, /The file is new\.\n\nHeading above the next ones: Pricing\n\nSection 2: Plans\nAsks for: The price of each\.\nSays nothing yet\./);
@@ -131,7 +133,7 @@ describe("filling in a file", () => {
     doc("d1", "On 3 May we chose Vercel, because deploys take a minute.");
     const chose = '- 2026-05-03: Host on Vercel. Why: deploys take a minute. [D1](d1): "On 3 May we chose Vercel" [D1](d1): "because deploys take a minute"';
     const before = chose.replace("Host on Vercel", "Host on Railway").replaceAll("Vercel", "Railway");
-    const text = `## Decisions\n\n${before}\n\n## History\n\nNothing found yet.`;
+    const text = `## Decisions\n\n${before}`;
     keeper.templates = [template("t1", { text: "---\nlines: 60\n---\n## Decisions\nNewest first.\n\n## History\nWhat was replaced.", filled: text })];
     const said: string[] = [];
     // The document does not say the old one any more, so only History may keep it.
@@ -143,6 +145,13 @@ describe("filling in a file", () => {
     assert.match(said[0]!, /only a line under History may cite it/);
     assert.equal(r.filled[0]!.text, `## Decisions\n\n${chose}\n\n## History\n\n${old}`);
     assert.doesNotMatch(said[1]!, /do not say this any more/);
+  });
+
+  it("makes no file with nothing in it, and empties one that says nothing any more", async () => {
+    keeper.templates = [template("t1"), template("t2", { filled: `## Plans\n\n${TEAM}`, changed: true })];
+    agent.fills = [[() => [], () => []], [fills(1, ""), () => [], () => []]];
+    const r = await run();
+    assert.deepEqual([r.templates, r.filled], [["t1", "t2"], [{ id: "page-t2", template: "t2", base: `## Plans\n\n${TEAM}`, text: "" }]]);
   });
 
   it("refuses what is no section, has no source, or is in question", async () => {
@@ -158,7 +167,7 @@ describe("filling in a file", () => {
   });
 
   it("brings a file up to date, and leaves what still holds and what a person wrote", async () => {
-    const filled = `---\nowner: me\n---\n\n## Plans\n\n${TEAM}\nAsk me first.\n\n## Trial\n\nNothing found yet.`;
+    const filled = `---\nowner: me\n---\n\n## Plans\n\n${TEAM}\nAsk me first.`;
     keeper.templates = [template("t1", { filled })];
     keeper.changed = [{ id: "d2" }];
     doc("d2", "The trial is 14 days.");
@@ -173,7 +182,7 @@ describe("filling in a file", () => {
   });
 
   it("gives nothing for a file that says what it said, and looks at none when nothing changed", async () => {
-    const filled = `## Plans\n\n${TEAM}\n\n## Trial\n\nNothing found yet.`;
+    const filled = `## Plans\n\n${TEAM}`;
     keeper.templates = [template("t1", { filled })];
     const r = await run();
     assert.deepEqual([r.filled, r.templates, agent.toldToFill.length], [[], ["t1"], 1]);
@@ -244,7 +253,7 @@ describe("filling in a file", () => {
     await assert.rejects(run(), /cut off/);
     await assert.rejects(run(5, () => true), StoppedError);
     const r = await run();
-    assert.deepEqual([r.templates, r.filled.map((f) => f.template)], [["t1", "t2"], ["t1", "t2"]]);
+    assert.deepEqual([r.templates, r.filled.map((f) => f.template)], [["t1", "t2"], ["t1"]]);
   });
 
   it("does not take a line of the index for one of its own when it leads to no document", async () => {

@@ -88,7 +88,7 @@ export const FILL_SYSTEM = [
   "",
   "1. Read what each section asks for. Search for it under the names it may have, and read the documents that may say it, all of them: the newest that holds counts.",
   "2. Call fill for each section that has something new to say, with all that it is to say. Leave alone one that is right as it is.",
-  "3. Where no document says anything for a section, leave it out: its reader is told that nothing was found. Never guess, and never write that something is missing or unclear, unless the section asks you to.",
+  "3. Where no document says anything for a section, leave it out, and the file has no such heading. Never guess, and never write that something is missing or unclear, unless the section asks you to.",
   "4. When the file is there already, look only for what the documents that were read just now change about it. Often that is nothing: then answer with no tool.",
   "",
   "How to write:",

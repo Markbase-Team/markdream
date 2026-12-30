@@ -523,7 +523,8 @@ export class VaultAgent {
     const head = entry.filled === null ? template.head : headOf(entry.filled);
     const text = [head, body].filter(Boolean).join("\n\n");
     const filled = (this.work.filled ??= {});
-    if (entry.filled !== null && lineKey(entry.filled) === lineKey(text)) delete filled[entry.id];
+    // Nor is there a new file with nothing in it.
+    if (entry.filled === null ? !body : lineKey(entry.filled) === lineKey(text)) delete filled[entry.id];
     else filled[entry.id] = { id: entry.page, template: entry.id, text, ...(entry.filled !== null && { base: entry.filled }) };
     await this.keep();
   }
