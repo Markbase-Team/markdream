@@ -642,8 +642,20 @@ describe("the agent", () => {
     agent.tokens = 100_000;
     agent.most = 1;
     // The first few took two dollars. The next would be cut off after one.
-    const r = await run(3.5);
+    const r = await run(3);
     assert.deepEqual([r.result.endedBy, r.result.done.length, r.cost], ["limit", 8, 2]);
+  });
+
+  it("begins fewer when only fewer will fit", async () => {
+    for (let i = 0; i < 17; i++) doc(`d${i}`, `x${i}`);
+    agent.tokens = 100_000;
+    agent.most = 1;
+    const all = (tool: string, field: string, from: number, to: number) => Array.from({ length: to - from }, (_, i): Ask => [tool, { [field]: `d${from + i}` }]);
+    // The first eight took two dollars, and four of the others take half.
+    const cheaper: Turn = () => ([agent.tokens, agent.most] = [50_000, 0.5], all("done", "document", 0, 8));
+    agent.scripts = [[() => all("read", "id", 0, 8), cheaper]];
+    const r = await run(3.5);
+    assert.deepEqual([r.result.endedBy, r.result.done.length, r.cost], ["limit", 12, 3]);
   });
 
   it("reads the text as it is now when the version says so in a word", async () => {

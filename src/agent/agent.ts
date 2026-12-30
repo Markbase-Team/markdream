@@ -130,6 +130,9 @@ const DOCS_NAMED = 200;
 const OLD_NAMED = 40;
 /** The part of what a run may spend that is kept for the index: without it nobody finds what the rest was read for. */
 const INDEX_SHARE = 0.15;
+/** And for each file to fill in, up to the most for all of them: people asked for these. */
+const FILL_SHARE = 0.15;
+const MOST_FILL_SHARE = 0.35;
 /** A vault's index, which agents read first, for the vaults that keep it as a page. Code writes it, so the model has no page of this name. */
 export const START_SLUG = "__index__";
 /** And the heading its lines are under. What is above it is the vault's own. */
@@ -299,8 +302,10 @@ export class VaultAgent {
   private persons = new Set<string>();
   /** What was spent when the few documents at hand were begun, and the most that any few needed to be left. */
   private began = 0;
-  /** What may be spent for now: the index gets its part, however many documents there are. */
+  /** What may be spent for now: the index and the files to fill in get their part, however many documents there are. */
   private most: number;
+  /** Files to fill in that this run is not through with. */
+  private templates: TemplateEntry[] = [];
   /** Changed documents this run had no money left to read. */
   private later: FileEntry[] = [];
   private needed = 0;
@@ -319,7 +324,7 @@ export class VaultAgent {
 
   constructor(options: AgentOptions) {
     this.o = options;
-    this.most = options.pages ? options.limit : options.limit * (1 - INDEX_SHARE);
+    this.most = options.limit;
     this.today = (options.now?.() ?? new Date()).toISOString().slice(0, 10);
   }
 
@@ -327,6 +332,9 @@ export class VaultAgent {
     const kept = await this.o.files.read(WORK_FILE);
     if (kept !== null) this.work = { ...this.work, ...(JSON.parse(kept) as Partial<Work>) };
     this.pages = new Map((await this.o.source.pages()).map((p) => [p.id, p]));
+    this.templates = ((await this.o.source.templates?.()) ?? []).filter((t) => !this.work.templates?.includes(t.id));
+    const toFill = this.o.limit * Math.min(MOST_FILL_SHARE, FILL_SHARE * this.templates.length);
+    this.most = this.o.limit * (this.o.pages ? 1 : 1 - INDEX_SHARE) - toFill;
     const past = new Set([...this.work.done, ...this.work.failed.map((f) => f.id)]);
     const through = () => this.work.done.length + this.work.failed.length;
     let total = past.size;
@@ -345,16 +353,18 @@ export class VaultAgent {
       // A page a person edited is as they want it. What a document said that may not be read any more, whoever keeps the pages takes off them.
       this.work.done.push(...left.filter((f) => f.kind === "page" || f.state === "refused").map((f) => f.id));
       await this.keep();
-      for (let i = 0; i < docs.length && !endedBy; i += AT_ONCE) {
+      for (let i = 0, size = AT_ONCE; i < docs.length && !endedBy; i += size) {
         if (this.o.stopping?.()) throw new StoppedError("The agent was stopped between two documents.");
-        // What is cut off partway is paid for again by the next run, so a few that will not fit are left to it.
+        // What is cut off partway is paid for again by the next run, so as many are begun as will fit, and the rest is left to it. Half of what a few cost does not depend on how many they are.
         this.began = this.o.spent();
-        if (this.began + this.needed > this.most) {
+        const room = this.most - this.began;
+        size = room >= this.needed ? AT_ONCE : Math.floor(AT_ONCE * ((2 * room) / this.needed - 1));
+        if (size < 1) {
           endedBy = "limit";
           break;
         }
         this.o.onProgress?.(through(), total);
-        const end = await this.workOn(docs.slice(i, i + AT_ONCE));
+        const end = await this.workOn(docs.slice(i, i + size));
         failures = end === "model" ? failures + 1 : 0;
         if (end === "limit" || failures === MAX_FAILED) endedBy = end;
       }
@@ -365,10 +375,12 @@ export class VaultAgent {
       const finished = new Set(this.work.done);
       this.later.push(...docs.filter((d): d is ChangedDoc & { state: "changed" } => d.state === "changed" && !finished.has(d.id)));
     }
-    this.most = this.o.limit;
     if (!this.o.source.over) {
+      this.most = this.o.limit - toFill;
       await this.tidy(endedBy === null || (!this.o.pages && endedBy === "limit"));
-      if (endedBy === null) endedBy = await this.fillAll();
+      this.most = this.o.limit;
+      // Documents it had no money left to read can still be searched for these.
+      if (endedBy !== "model") endedBy = (await this.fillAll()) ?? endedBy;
     }
     const { found, settled, replaced, done, failed, start, missing } = this.work;
     // A person reads that a document is out of date as a whole, and not each of its passages as well.
@@ -413,9 +425,8 @@ export class VaultAgent {
    */
   private async fillAll(): Promise<EndedBy> {
     const through = (this.work.templates ??= []);
-    const templates = ((await this.o.source.templates?.()) ?? []).filter((t) => !through.includes(t.id));
     let failures = 0;
-    for (const entry of templates) {
+    for (const entry of this.templates) {
       if (this.o.stopping?.()) throw new StoppedError("The agent was stopped between two files.");
       if (entry.filled === null || entry.changed || this.news) {
         const end = await this.fill(entry);

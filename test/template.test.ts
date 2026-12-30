@@ -247,6 +247,17 @@ describe("filling in a file", () => {
     assert.deepEqual([cut.templates, cut.filled.length, cut.endedBy], [[], 1, "limit"]);
   });
 
+  it("fills in the files though there was no money to read every document", async () => {
+    for (let i = 2; i <= 9; i++) doc(`d${i}`, `x${i}`);
+    keeper.templates = [template("t1", { text: "## Plans\nThe price of each." })];
+    // A dollar a request: two for the first eight documents, and two for the file.
+    agent.tokens = 100_000;
+    agent.most = 1;
+    agent.fills = [[fills(1, TEAM), () => []]];
+    const r = await run(4.2);
+    assert.deepEqual([r.endedBy, r.done.length, r.templates, r.filled.map((f) => f.template)], ["limit", 8, ["t1"], ["t1"]]);
+  });
+
   it("goes on where it was cut off, and stops between two files", async () => {
     keeper.templates = [template("t1"), template("t2")];
     agent.fills = [[fills(1, TEAM), () => []], [() => new Error("cut off")]];
