@@ -6,7 +6,8 @@ import { anchorOf } from "../anchor.ts";
 import { ARCHIVE_DIR, DEFAULT_INDEX_BUDGET, STATE_FILE } from "../dream/dream.ts";
 import { renderIndex } from "../dream/index-file.ts";
 import { FolderMemory } from "../dream/memory-dir.ts";
-import { docsIn, pageLinksOf } from "../agent/rules.ts";
+import { docsIn, marked, pageLinksOf } from "../agent/rules.ts";
+import { outOfDateBy } from "../findings.ts";
 import { citationsOf, currentLines, linkOf, pageFile, parsePage, saysSomething, stubTarget, withoutCitations, type Page } from "../dream/page.ts";
 import { hashOf, linesOf, titleOf } from "../markdown.ts";
 import { StoppedError } from "../pool.ts";
@@ -353,7 +354,9 @@ export class FolderVault implements AgentSource {
   /** What is remembered, and the two files made from it. */
   private async saveState(): Promise<void> {
     const now = this.now().toISOString();
-    const index = renderIndex([...this.pageFiles.values()], { builtAt: now, documents: Object.keys(this.state.docs).length, inDocuments: (await this.start()).filter((l) => docsIn(l).length > 0) }, DEFAULT_INDEX_BUDGET);
+    const stale = outOfDateBy(this.state.findings);
+    const inDocuments = (await this.start()).filter((l) => docsIn(l).length > 0).map((l) => marked(l, stale));
+    const index = renderIndex([...this.pageFiles.values()], { builtAt: now, documents: Object.keys(this.state.docs).length, inDocuments }, DEFAULT_INDEX_BUDGET);
     for (const path of (await this.files.list()).filter((p) => p.startsWith("_index/") && !index.has(p))) await this.files.remove(path);
     for (const [path, text] of index) await this.files.write(path, text);
     if (this.state.findings.length) await this.files.write(FINDINGS_FILE, findingsFile(this.state.findings, now.slice(0, 10)));

@@ -201,6 +201,23 @@ export function startProblem(lines: readonly string[], isPage: (slug: string) =>
   return null;
 }
 
+const FOR_ALL = /\b(?:every(?:one|body|where)?|all|any(?:one|body)?|each|nobody|no one)\b|每个|每一|所有|全部|任何|一律/i;
+
+/** The lines that say something holds without exception: it is easily read out of a sentence that did not think of one. */
+export const linesForAll = (body: string): string[] => currentLines(body).filter((l) => citationsOf(l).length > 0 && FOR_ALL.test(withoutCitations(l)));
+
+const MARK = / \((?:partly )?out of date\)(?=[,.;]|\s|$)/g;
+
+/** A line of an index as it was written, without what `marked` said. */
+export const unmarked = (line: string) => line.replace(MARK, "");
+
+/** A line of an index that says of each document it leads to when all or a part of it is out of date. */
+export const marked = (line: string, stale: (docId: string) => "all" | "part" | null): string =>
+  unmarked(line).replace(DOC_LINK, (link, _title: string, to: string) => {
+    const how = stale(idIn(to));
+    return how === null ? link : `${link} (${how === "all" ? "" : "partly "}out of date)`;
+  });
+
 /** What is wrong with the topics that no document answers, or null. */
 export function missingProblem(topics: readonly string[]): string | null {
   if (topics.length > MISSING) return `At most ${MISSING} topics in missing: the ones searched for most.`;

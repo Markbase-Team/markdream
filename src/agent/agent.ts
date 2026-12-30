@@ -13,7 +13,7 @@ import { schemaProblem } from "../schema.ts";
 import { SourceRefusal, type FileEntry, type AgentSource, type OpenFinding, type PageEntry, type SourceFile } from "../sources/vault.ts";
 import type { Disagreement, Finding } from "../types.ts";
 import { AGENT_SYSTEM, FIND_SYSTEM, FIND_TOOLS, JUDGE_SYSTEM, JUDGE_TOOLS, PAGES_SYSTEM, PAGES_TOOLS, TIDY_SYSTEM, TIDY_TOOLS, TOOLS } from "./prompt.ts";
-import { changedLines, docLink, docsIn, growsTooLong, isTooLong, lostWithout, lostWithoutPerson, missingProblem, pageLinksOf, overtakenLines, PAGE_LINES, problemsOf, relinked, sourcesOf, staleLines, startNow, startProblem, uncitedLines, rewritten, withoutNotes, type CitedTexts, type LeadsTo } from "./rules.ts";
+import { changedLines, docLink, docsIn, growsTooLong, isTooLong, lostWithout, lostWithoutPerson, linesForAll, missingProblem, pageLinksOf, overtakenLines, PAGE_LINES, problemsOf, relinked, sourcesOf, staleLines, startNow, startProblem, uncitedLines, unmarked, rewritten, withoutNotes, type CitedTexts, type LeadsTo } from "./rules.ts";
 
 // The dream as an agent. It is told which documents changed, looks at what it
 // chooses, and writes its pages and what it found into the run. It changes
@@ -257,6 +257,10 @@ export class VaultAgent {
   private changed = new Set<string>();
   /** Agents searched the vault for something and got nothing. */
   private unfound = false;
+  /** Citations it was asked about because their passage is in question: it says since whether they state that. */
+  private asked = new Set<string>();
+  /** It was told which documents nothing leads to. */
+  private askedStart = false;
 
   constructor(options: AgentOptions) {
     this.o = options;
@@ -340,12 +344,13 @@ export class VaultAgent {
     for (const p of live.slice(-PAGES_NAMED)) {
       const text = await this.textOfPage(p.id);
       const sources = sourcesOf(text);
-      const all = sources.reduce((n, s) => n + s.lines, 0);
-      const most = sources[0] && sources[0].lines / all >= MOSTLY ? `, nearly all of it from ${sources[0].docId}` : "";
+      const most = isMostlyOne(sources) ? `, nearly all of it from ${sources[0]!.docId}` : "";
       pages.push(`- ${p.slug} | ${p.title} | ${p.id} | ${linesOf(text).filter((l) => l.trim()).length} lines${isTooLong(text) ? ", too long" : ""}, from ${sources.length} documents${most}`);
     }
     const old: string[] = [];
     for (const p of live) for (const [line, now] of await this.overtakenOn(await this.textOfPage(p.id))) old.push(`${p.slug}: ${line}${now ? `\n  What holds now: ${now}` : ""}`);
+    const open: string[] = [];
+    for (const p of live) for (const { line, reason } of await this.disputedOn(await this.textOfPage(p.id))) if (!this.asked.has(citesOf(line))) open.push(`${p.slug}: ${line}\n  In question: ${reason}`);
     const start = await this.lastStart();
     const gone = new Set(this.work.replaced.map((r) => r.docId));
     const used = ((await this.o.source.used?.()) ?? []).filter((f) => !gone.has(f.id));
@@ -359,6 +364,7 @@ export class VaultAgent {
       ...(searched.length ? [`What agents searched for, on how many days of the last month:\n${searched.map((s) => `- ${JSON.stringify(s.words)}: ${s.days} days${s.found ? "" : ", and it gave nothing"}`).join("\n")}`] : []),
       ...(this.work.replaced.length ? [`Out of date as a whole, so lead nobody there:\n${this.work.replaced.map((r) => `- ${r.docId}: ${r.reason}`).join("\n")}`] : []),
       ...(old.length ? [`These lines rest on passages that are out of date. Say what holds now instead, in one plain line where the old one stood, from the document that says it:\n${old.slice(0, OLD_NAMED).map((l) => `- ${l}`).join("\n")}`] : []),
+      ...(open.length ? [`These lines rest on passages that documents disagree on. Take out each that states the fact in question, and leave one that says something else:\n${open.slice(0, OLD_NAMED).map((l) => `- ${l}`).join("\n")}`] : []),
       ...(start.length ? [`Where to look, as it was:\n${start.join("\n")}`] : []),
     ].join("\n\n");
   }
@@ -373,6 +379,33 @@ export class VaultAgent {
       const [cite] = now === null ? [] : citationsOf(now);
       return [line, cite && !said.some((c) => c.docId === cite.docId && (anchorOf(cite.quote, c.quote) ?? anchorOf(c.quote, cite.quote))) ? now : null];
     }));
+  }
+
+  /**
+   * The lines a page says now that rest on a passage of which nothing says whether it stands.
+   * `sure`: the line cites all of that passage. One that cites a part, or a row of
+   * a table, may say something else that is in it, and only its writer can tell.
+   */
+  private async disputedOn(text: string): Promise<{ line: string; reason: string; sure: boolean }[]> {
+    const open = new Map<string, { passage: string; reason: string }[]>();
+    const add = (id: string, passage: string, reason: string) => void open.set(id, [...(open.get(id) ?? []), { passage, reason }]);
+    const gone = new Set(this.work.replaced.map((r) => r.docId));
+    for (const d of this.work.found) {
+      if (d.kind !== "conflict" || d.sides.some((s) => gone.has(s.docId))) continue;
+      for (const side of d.sides) for (const p of passagesOf(side)) add(side.docId, p.exact, d.how);
+    }
+    for (const id of new Set(citationsOf(text).map((c) => c.docId))) {
+      for (const f of await this.openOn(id)) if (f.newer === null && f.quote && f.other.quote && !gone.has(f.other.id)) add(id, f.quote, f.reason);
+    }
+    return [...new Set(currentLines(text).map(lineKey))].flatMap((line) => {
+      const on = citationsOf(line).flatMap((c) =>
+        (open.get(c.docId) ?? []).flatMap(({ passage, reason }) => {
+          const all = anchorOf(c.quote, passage) !== null;
+          return all || anchorOf(passage, c.quote) ? [{ line, reason, sure: all && !passage.includes("|") }] : [];
+        }),
+      );
+      return on.find((o) => o.sure) ?? on[0] ?? [];
+    });
   }
 
   /** What is known to be out of date of the documents a text cites: all of some, and passages of others. */
@@ -395,11 +428,12 @@ export class VaultAgent {
     return { whole, onIt: ({ docId, quote }) => old.get(docId)?.find((o) => anchorOf(o.passage, quote)) };
   }
 
-  /** What holds whatever the model did: no page says what is out of date, one that says only what one document says goes, and no link leads to a page that is gone. */
+  /** What holds whatever the model did: no page says what is out of date or in question, one that says only what one document says goes, and no link leads to a page that is gone. */
   private async tidyByRule(): Promise<void> {
     for (const { id, slug, title } of this.livePages()) {
       const text = await this.textOfPage(id);
       const old = await this.overtakenOn(text);
+      for (const { line, sure } of await this.disputedOn(text)) if (sure) old.set(line, null);
       if (old.size === 0) continue;
       const left = rewritten(text, old);
       if (sourcesOf(left).length === 0 && uncitedLines(left).length === 0) this.drop(id, null);
@@ -408,7 +442,9 @@ export class VaultAgent {
     for (const { id, slug } of this.livePages()) {
       const text = await this.textOfPage(id);
       const [only, ...others] = sourcesOf(text);
-      const doc = only && others.length === 0 && uncitedLines(text).length === 0 ? await this.fileOf(only.docId) : null;
+      // One of this run that grew from one document has given its reader nothing yet that the document does not.
+      const isOne = others.length === 0 || (!this.pages.has(id) && isMostlyOne([only!, ...others]));
+      const doc = only && isOne && uncitedLines(text).length === 0 ? await this.fileOf(only.docId) : null;
       if (!doc) continue;
       this.work.toDocument[slug] = { docId: doc.id, title: doc.title };
       this.drop(id, null);
@@ -445,11 +481,11 @@ export class VaultAgent {
     const page = [...this.pages.values()].find((p) => !p.deleted && slugIn(p.path) === START_SLUG);
     const lines = page ? linesOf((await this.fileOf(page.id))?.text ?? "") : [];
     const at = lines.indexOf(START_HEADING);
-    return at === -1 ? [] : lines.slice(at + 1).filter((l) => l.startsWith("- "));
+    return at === -1 ? [] : lines.slice(at + 1).filter((l) => l.startsWith("- ")).map(unmarked);
   }
 
   private async startPage(text: string, missing: readonly string[]): Promise<string> {
-    const lines = linesOf(text).map((l) => l.trim()).filter(Boolean);
+    const lines = linesOf(text).map((l) => unmarked(l).trim()).filter(Boolean);
     const live = new Set(this.livePages().map((p) => p.slug));
     const none = missing.map((m) => m.trim()).filter(Boolean);
     const problem = startProblem(lines, (slug) => live.has(slug), await this.opens(lines.flatMap(docsIn))) ?? missingProblem(none);
@@ -458,9 +494,19 @@ export class VaultAgent {
     // Nobody searched in vain: there is nothing it could rest on.
     this.work.missing = this.unfound ? none : [];
     await this.keep();
+    const nowhere = this.askedStart ? [] : await this.ledNowhere(lines);
+    this.askedStart = true;
+    if (nowhere.length) throw new Refusal("documents nothing leads to", `The lines were saved, but neither they nor a page leads to these documents:\n${some(nowhere, DOCS_NAMED)}\nAdd the topics someone may look for, the documents of one topic in one line, and call start_page again with all lines. Only what nobody would look for stays out.`);
     const named = new Set(lines.flatMap(pageLinksOf));
     const left = [...live].filter((slug) => !named.has(slug));
     return `Saved.${left.length ? ` These pages are not named, and are added at the end: ${left.join(", ")}.` : ""}`;
+  }
+
+  /** The documents of this run that a reader would not know of: no line names them, and no page cites them. */
+  private async ledNowhere(lines: readonly string[]): Promise<string[]> {
+    const led = new Set([...lines.flatMap(docsIn), ...this.work.replaced.map((r) => r.docId)]);
+    for (const p of this.livePages()) for (const c of citationsOf(await this.textOfPage(p.id))) led.add(c.docId);
+    return this.work.read.filter((d) => !led.has(d.id)).map((d) => docLink(d.id, d.title));
   }
 
   /** Check a few changed documents, and bring the pages up to date with them: in one conversation, or in two when each has a model. */
@@ -568,10 +614,7 @@ export class VaultAgent {
       const changed = docs as readonly (ChangedDoc & { state: "changed" })[];
       if (step === "judge") return `${today}Documents that changed:\n\n${changed.map(about).join("\n\n")}\n\n${await this.toJudge(changed.map((d) => d.id))}`;
       const parts: string[] = [];
-      for (const d of changed) {
-        const near = (await this.o.source.search(d.title, "document", CLOSEST + 1)).filter((f) => f.id !== d.id).slice(0, CLOSEST);
-        parts.push(`${about(d)}\nClosest to it: ${near.map((f) => `${JSON.stringify(f.title)} (${f.id})`).join(", ") || "nothing"}`);
-      }
+      for (const d of changed) parts.push(`${about(d)}\n${await this.closestTo(d)}`);
       return `${today}Documents that changed:\n\n${parts.join("\n\n")}`;
     }
     const live = this.livePages();
@@ -580,7 +623,7 @@ export class VaultAgent {
     for (const d of docs) {
       const citing = await this.pagesCiting(d.id);
       const cited = citing.length ? `Pages that cite it: ${citing.map((p) => `${p.slug} (${p.id})`).join(", ")}` : "No page cites it.";
-      changed.push(d.state === "deleted" ? `Document ${d.id} was deleted. What pages say from it is in no document any more, so it moves to History or goes.\n${cited}` : `${about(d)}\n${cited}`);
+      changed.push(d.state === "deleted" ? `Document ${d.id} was deleted. What pages say from it is in no document any more, so it moves to History or goes.\n${cited}` : `${about(d)}\n${await this.closestTo(d)}\n${cited}`);
     }
     const disagree = this.o.model.checker ? this.work.found.filter((f) => f.sides.some((s) => docs.some((d) => d.id === s.docId))) : [];
     const whole = this.work.replaced.filter((r) => docs.some((d) => d.id === r.docId || d.id === r.by.docId));
@@ -589,6 +632,12 @@ export class VaultAgent {
     const replaced = outOfDate.length ? `\n\nOut of date as a whole. Pages say nothing from these any more:\n${outOfDate.join("\n")}` : "";
     const found = disagree.length ? `\n\nWhat was found to disagree:\n\n${disagree.map((d) => foundLines(d, this.today)).join("\n\n")}` : "";
     return `${today}Pages (name | title | id):\n${outline}\n\nDocuments that changed:\n\n${changed.join("\n\n")}${replaced}${found}`;
+  }
+
+  /** The documents most like a changed one: the same facts may be in them, and its topic may be spread over them. */
+  private async closestTo({ id, title }: FileEntry): Promise<string> {
+    const near = (await this.o.source.search(title, "document", CLOSEST + 1)).filter((f) => f.id !== id).slice(0, CLOSEST);
+    return `Closest to it: ${near.map((f) => `${JSON.stringify(f.title)} (${f.id})`).join(", ") || "nothing"}`;
   }
 
   /** What there is to rule on about some documents: what was noted, what is open, and what was reported already. */
@@ -789,8 +838,17 @@ export class VaultAgent {
     if (problems.length) throw new Refusal(countOf(problems.map((p) => p.why)), `Nothing was saved.\n${some(problems.map((p) => p.text), 10)}`);
     if (citationsOf(body).length === 0) throw new Refusal("nothing cited", "Nothing was saved: the page would say nothing from a document. Archive it, or merge it into another.");
     if (growsTooLong(body, was)) throw new Refusal("page too long", `Nothing was saved: a page is at most ${PAGE_LINES} short lines. Keep what matters most, and leave the rest in its document.`);
+    // What was there before is named when the pages are tidied, so that another change of the page is not held up by it.
+    const had = lineKeys(was);
+    const open = (await this.disputedOn(body)).filter((o) => !had.has(o.line) && (o.sure || !this.asked.has(citesOf(o.line))));
+    if (open.length) {
+      for (const o of open) if (!o.sure) this.asked.add(citesOf(o.line));
+      const lines = (sure: boolean) => some(open.filter((o) => o.sure === sure).map((o) => `${o.line} Only this is in question: ${o.reason}`), 10);
+      const [all, part] = [lines(true), lines(false)];
+      throw new Refusal("fact in question", `Nothing was saved. Documents disagree on what these lines rest on, and nothing says which one stands.${all ? `\nLeave these out, or cite only the part of the passage that is not in question:\n${all}` : ""}${part ? `\nThese cite a passage that says several things, and only one of them is in question. Leave out a line that states that one. Every other line holds: keep it, and send it again word for word:\n${part}` : ""}`);
+    }
     const cut = await this.cutFrom(id, was, body, base, textsOf, why);
-    if (!this.livePage(id) && sourcesOf(body).length < 2) throw new Refusal("one document says it all", "Nothing was made: this page would say only what one document says, and its reader can open that one. Make a page when a topic is spread over several documents: search for the others, and cite them.");
+    if (!this.livePage(id) && isMostlyOne(sourcesOf(body))) throw new Refusal("one document says it all", "Nothing was made: all or nearly all of this page is what one document says, and its reader can open that one. Make a page when a topic is spread over several documents: search for the others, and cite them.");
     const text = markPage(body, [], new Set(), this.today, (c) => {
       const doc = this.files.get(c.docId);
       return !!doc && isUnaccepted(doc, c.quote);
@@ -803,7 +861,8 @@ export class VaultAgent {
     await this.keep();
     const stale = staleLines(body, textsOf);
     const old = [...(await this.overtakenOn(body)).keys()];
-    return `Saved: page ${id}, name ${slug}.${stale.length ? `\nThe documents do not say this any more. Correct these lines, or move them to History:\n${some(stale, 10)}` : ""}${old.length ? `\nThese lines rest on passages that were found to be out of date. Say what holds now, or move them to History:\n${some(old, 10)}` : ""}${others ? "\nIt links to no other page. If one is related, end this page with See also: [[its name]], and add this page to that one's line." : ""}`;
+    const forAll = linesForAll(body).filter((l) => !had.has(lineKey(l)));
+    return `Saved: page ${id}, name ${slug}.${stale.length ? `\nThe documents do not say this any more. Correct these lines, or move them to History:\n${some(stale, 10)}` : ""}${old.length ? `\nThese lines rest on passages that were found to be out of date. Say what holds now, or move them to History:\n${some(old, 10)}` : ""}${forAll.length ? `\nThese lines say that something holds without exception. Look for one in the documents about it, such as a row of a table that says none, and when there is one, name those it does hold for:\n${some(forAll, 10)}` : ""}${others ? "\nIt links to no other page. If one is related, end this page with See also: [[its name]], and add this page to that one's line." : ""}`;
   }
 
   /**
@@ -873,7 +932,7 @@ export class VaultAgent {
     const sources = sourcesOf(text);
     const [only, ...others] = sources;
     // Its reader is as well served by the one document that says most of it. Of any other page the lines have to go somewhere.
-    const mayLose = into !== null || !this.pages.has(id) || (!!only && only.lines / sources.reduce((n, s) => n + s.lines, 0) >= MOSTLY);
+    const mayLose = into !== null || !this.pages.has(id) || isMostlyOne(sources);
     if (persons.length || (facts.length && !(why && mayLose))) {
       const ask = persons.length || !mayLose ? "" : "\nOr say in left_out why nobody needs them on a page.";
       throw new Refusal("lines would be lost", `${into === null ? "This page still has lines that hold" : "The other page does not have these lines yet"}:\n${some([...facts, ...persons], 10)}${ask}`);
@@ -1045,6 +1104,12 @@ export class VaultAgent {
     });
   }
 }
+
+/** Whether one document says all or nearly all that rests on these. */
+const isMostlyOne = (sources: ReturnType<typeof sourcesOf>) => sources.length > 0 && sources[0]!.lines / sources.reduce((n, s) => n + s.lines, 0) >= MOSTLY;
+
+/** What a line rests on, whatever its words. */
+const citesOf = (line: string) => JSON.stringify(citationsOf(line).map((c) => [c.docId, c.quote]));
 
 /** Reasons with how often each is there: "no citation (3), quote not in its document (1)". */
 const countOf = (whys: readonly string[]) => [...new Set(whys)].map((w) => `${w} (${whys.filter((x) => x === w).length})`).join(", ");
