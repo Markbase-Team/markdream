@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { AGENT_SYSTEM, FIND_SYSTEM, FIND_TOOLS, JUDGE_SYSTEM, JUDGE_TOOLS, PAGES_SYSTEM, PAGES_TOOLS, TIDY_SYSTEM, TIDY_TOOLS, TOOLS } from "../agent/prompt.ts";
+import { AGENT_SYSTEM, CHECK_SYSTEM, CHECK_TOOLS, INDEX_SYSTEM, INDEX_TOOLS, FIND_SYSTEM, FIND_TOOLS, JUDGE_SYSTEM, JUDGE_TOOLS, PAGES_SYSTEM, PAGES_TOOLS, TIDY_SYSTEM, TIDY_TOOLS, TOOLS } from "../agent/prompt.ts";
 import type { JsonObject } from "../json.ts";
 import { DEFAULT_MODEL, type ModelUsage } from "../models/anthropic.ts";
 import type { AgentModel, ToolAnswer, ToolCall } from "../ports.ts";
@@ -36,10 +36,12 @@ export class ScriptedAgent implements AgentModel {
 
   open(system: string, tools: readonly { name: string }[]) {
     const alone = !this.checker && !this.checks;
-    const tidying = system === TIDY_SYSTEM;
+    const tidying = system === TIDY_SYSTEM || system === INDEX_SYSTEM;
+    /** A vault with no pages. */
+    const plain = system === INDEX_SYSTEM || system === CHECK_SYSTEM;
     const finding = !!this.checker && system === FIND_SYSTEM;
-    assert.equal(system, tidying ? TIDY_SYSTEM : alone ? AGENT_SYSTEM : this.checks ? JUDGE_SYSTEM : finding ? FIND_SYSTEM : PAGES_SYSTEM);
-    assert.deepEqual(tools, tidying ? TIDY_TOOLS : alone ? TOOLS : this.checks ? JUDGE_TOOLS : finding ? FIND_TOOLS : PAGES_TOOLS);
+    assert.equal(system, tidying ? (plain ? INDEX_SYSTEM : TIDY_SYSTEM) : alone ? (plain ? CHECK_SYSTEM : AGENT_SYSTEM) : this.checks ? JUDGE_SYSTEM : finding ? FIND_SYSTEM : PAGES_SYSTEM);
+    assert.deepEqual(tools, tidying ? (plain ? INDEX_TOOLS : TIDY_TOOLS) : alone ? (plain ? CHECK_TOOLS : TOOLS) : this.checks ? JUDGE_TOOLS : finding ? FIND_TOOLS : PAGES_TOOLS);
     const script = (tidying ? this.tidies : finding ? this.finds : this.scripts).shift();
     const told: string[] = [];
     (tidying ? this.toldToTidy : finding ? this.toldToFind : this.told).push(told);

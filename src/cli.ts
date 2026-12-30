@@ -24,9 +24,9 @@ Usage
                              An agent reads what changed, writes topic pages whose every line cites its
                              passage, an _index.md to read at session start, and _findings.md: where
                              documents disagree
-  markdream markbase [vault] The same for a vault you own on markbase.so. You sign in in the browser the
-                             first time. The pages are saved in the vault, and a correction to a document
-                             is a change you can reject
+  markdream markbase [vault] Look after a vault you own on markbase.so. You sign in in the browser the
+                             first time. It writes no topic pages: what is out of date is corrected in
+                             the document, as a change you can reject, and one index says where to look
   markdream check [folder]   Only find where the documents in a folder contradict each other
   markdream dream [folder]   Build memory in fixed steps instead of with an agent
 

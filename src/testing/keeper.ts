@@ -32,6 +32,8 @@ export class Keeper {
   used: Map<string, number> | null = null;
   /** What agents searched for. Null: it does not keep that. */
   searches: Searched[] | null = null;
+  /** Documents in the listing of its folder. */
+  listed: string[] = [];
   /** Pages whose file is in the trash. */
   readonly trashed = new Set<string>();
   private readonly server = createServer((request, response) => {
@@ -43,6 +45,7 @@ export class Keeper {
     if (pathname === "/api/files" && searchParams.has("folder")) {
       const folder = searchParams.get("folder");
       if (folder === "nowhere") return answer(400);
+      if (folder === "Knowledge" && this.listed.length) return answer(200, { folders: ["deep"], files: this.listed.map((id) => ({ id, kind: "document", title: this.documents.get(id)!.title })), next: null });
       return answer(200, folder ? { folders: [], files: [], next: null } : { folders: ["Knowledge"], files: [], next: searchParams.has("after") ? null : "f1" });
     }
     if (pathname === "/api/files") {

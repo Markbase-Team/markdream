@@ -19,6 +19,9 @@ export const PAGE_LINES = 40;
 const PAGE_CHARS = 4000;
 /** The most lines of the page a reader starts at, and characters of one, without its links. */
 export const START_LINES = 15;
+
+/** And of an index with no pages beside it, which leads to every document alone. */
+export const INDEX_LINES = 30;
 const START_CHARS = 120;
 /** The most topics that are said to be in no document. */
 export const MISSING = 3;
@@ -189,8 +192,8 @@ export function relinked(body: string, leads: (slug: string) => LeadsTo | undefi
 }
 
 /** What is wrong with the lines a reader starts at, or null. `opens`: whether a document can be read. */
-export function startProblem(lines: readonly string[], isPage: (slug: string) => boolean, opens: (docId: string) => boolean): string | null {
-  if (lines.length > START_LINES) return `At most ${START_LINES} lines: leave out what is needed least.`;
+export function startProblem(lines: readonly string[], isPage: (slug: string) => boolean, opens: (docId: string) => boolean, most = START_LINES): string | null {
+  if (lines.length > most) return `At most ${most} lines: leave out what is needed least.`;
   for (const line of lines) {
     const [pages, docs] = [pageLinksOf(line), docsIn(line)];
     if (!/^- /.test(line) || pages.length + docs.length === 0) return `Each line is a bullet with a page as [[its name]] or a document as [title](id): ${line}`;

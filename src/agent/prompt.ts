@@ -1,6 +1,6 @@
 import type { ToolSpec } from "../ports.ts";
 import type { Json } from "../types.ts";
-import { MISSING, PAGE_LINES, START_LINES } from "./rules.ts";
+import { INDEX_LINES, MISSING, PAGE_LINES, START_LINES } from "./rules.ts";
 
 // What the agent is told, and the tools it has. The rules it must not break
 // are in code (rules.ts): these words only say them, so that it needs fewer tries.
@@ -54,6 +54,30 @@ export const AGENT_SYSTEM = [
   ...pages(`- Report what disagrees. ${DISAGREE}`),
   "",
   REPORTS,
+  DATA,
+].join("\n");
+
+/** One agent does it all, for a vault with no pages: its documents are put right where they stand, and an index leads to them. */
+export const CHECK_SYSTEM = [
+  "You look after a team's documents. They are in a vault, and people and their agents work from them. Some of them changed since you last worked. You are told which, and you decide what to look at. Your work is that nobody is misled: where documents disagree, or one is out of date, you report it, and it is shown in the documents themselves.",
+  "",
+  ...steps(READ, COMPARE, SETTLE, DONE),
+  "",
+  REPORTS,
+  DATA,
+].join("\n");
+
+/** At the end, for a vault with no pages: only where to look for what. */
+export const INDEX_SYSTEM = [
+  "You keep the index of a team's vault: the one file that agents read before anything else, to open the right document and no other. Some documents were read just now. Bring the index up to date with them.",
+  "",
+  "1. Call start_page with all of its lines. Each is a topic, the documents that say most about it, and in a few words what each of them holds. The most needed come first. Where several documents are about one topic, put them in one line, and name first the one to open first: the newest that holds, and the one that decides. Leave out what nobody would look for.",
+  "2. Keep the lines that were there, unless their documents changed or one more belongs in them: people and agents know their way by them.",
+  "3. When you are told what agents opened most, those topics come first, and each of those documents has a line: it is what people come for. It says nothing about which document is right.",
+  "4. When you are told what agents searched for, call topics what people look for. A search that gave nothing often only used other words than the documents, so look for its topic yourself, with search. When a document does answer it, lead there in the words that were searched. When none does, and it is about what this vault is about, name it in missing. Leave out what is about something else, and what looks like a test.",
+  "",
+  "The index says where things are, and not what they say: no price, date or decision stands in it, since it would be out of date before its document is. You need to read a document only when its title and what you were told do not say what it holds. Topics are in English, and a document's title is as it is.",
+  "When you are done, answer with no tool.",
   DATA,
 ].join("\n");
 
@@ -207,11 +231,18 @@ const NOTE = tool("note", "Note two passages, of two documents, that may not bot
 const only = (...names: string[]) => TOOLS.filter((t) => names.includes(t.name));
 export const FIND_TOOLS: readonly ToolSpec[] = [...only("list", "search", "read", "history"), NOTE, ...only("done")];
 export const JUDGE_TOOLS = only("read", "report", "replaced", "settle", "done");
+export const CHECK_TOOLS = only("list", "search", "read", "history", "report", "replaced", "settle", "done");
 export const PAGES_TOOLS = TOOLS.filter((t) => !["report", "replaced", "settle"].includes(t.name));
+const startPage = (most: number, where: string) =>
+  tool("start_page", "Write where to look for what, all of it anew.", {
+    text: text(`At most ${most} lines, the most needed first. Each is a bullet: a topic in a few words, a colon, where it is, ${where}`),
+    missing: list(`At most ${MISSING} topics that agents searched for and no document says anything about, each in a few plain words, such as: how long backups are kept. Empty when there is none, or when you were not told of searches.`),
+  });
 export const TIDY_TOOLS: readonly ToolSpec[] = [
   ...PAGES_TOOLS.filter((t) => t.name !== "done"),
-  tool("start_page", "Write where to look for what, all of it anew.", {
-    text: text(`At most ${START_LINES} lines, the most needed first. Each is a bullet: a topic in a few words, a colon, where it is, either a page as [[its name]] or a document as [title](id), and in a few words what it holds. For example: - Prices and limits: [[pricing]], each plan with its limits`),
-    missing: list(`At most ${MISSING} topics that agents searched for and no document says anything about, each in a few plain words, such as: how long backups are kept. Empty when there is none, or when you were not told of searches.`),
-  }),
+  startPage(START_LINES, "either a page as [[its name]] or a document as [title](id), and in a few words what it holds. For example: - Prices and limits: [[pricing]], each plan with its limits"),
+];
+export const INDEX_TOOLS: readonly ToolSpec[] = [
+  ...only("list", "search", "read"),
+  startPage(INDEX_LINES, "one document or a few as [title](id), and in a few words what it holds. For example: - Prices and limits: [Pricing](3f0c…), each plan with its limits"),
 ];

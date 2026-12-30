@@ -12,8 +12,8 @@ import { ModelAnswerError } from "../models/anthropic.ts";
 import { schemaProblem } from "../schema.ts";
 import { SourceRefusal, type FileEntry, type AgentSource, type OpenFinding, type PageEntry, type SourceFile } from "../sources/vault.ts";
 import type { Disagreement, Finding } from "../types.ts";
-import { AGENT_SYSTEM, FIND_SYSTEM, FIND_TOOLS, JUDGE_SYSTEM, JUDGE_TOOLS, PAGES_SYSTEM, PAGES_TOOLS, TIDY_SYSTEM, TIDY_TOOLS, TOOLS } from "./prompt.ts";
-import { changedLines, docLink, docsIn, growsTooLong, isTooLong, lostWithout, lostWithoutPerson, linesForAll, missingProblem, pageLinksOf, overtakenLines, PAGE_LINES, problemsOf, relinked, sourcesOf, staleLines, startNow, startProblem, uncitedLines, unmarked, rewritten, withoutNotes, type CitedTexts, type LeadsTo } from "./rules.ts";
+import { AGENT_SYSTEM, CHECK_SYSTEM, CHECK_TOOLS, INDEX_SYSTEM, INDEX_TOOLS, FIND_SYSTEM, FIND_TOOLS, JUDGE_SYSTEM, JUDGE_TOOLS, PAGES_SYSTEM, PAGES_TOOLS, TIDY_SYSTEM, TIDY_TOOLS, TOOLS } from "./prompt.ts";
+import { changedLines, docLink, docsIn, growsTooLong, INDEX_LINES, isTooLong, lostWithout, lostWithoutPerson, linesForAll, missingProblem, pageLinksOf, overtakenLines, PAGE_LINES, problemsOf, relinked, sourcesOf, staleLines, startNow, startProblem, uncitedLines, unmarked, rewritten, START_LINES, withoutNotes, type CitedTexts, type LeadsTo } from "./rules.ts";
 
 // The dream as an agent. It is told which documents changed, looks at what it
 // chooses, and writes its pages and what it found into the run. It changes
@@ -62,7 +62,7 @@ export interface AgentResult {
 
 /** One answer of the model, for a log. */
 export interface AgentReply {
-  step: "find" | "judge" | "pages" | "both" | "tidy";
+  step: "find" | "judge" | "pages" | "both" | "check" | "tidy" | "index";
   calls: { tool: string; refused: string | null }[];
 }
 
@@ -76,6 +76,8 @@ export interface AgentOptions {
   /** Dollars it has spent, an earlier worker of the same run included. */
   spent: () => number;
   now?: (() => Date) | undefined;
+  /** Keep topic pages too. Without it, it reports what is wrong in the documents and says where to look for what, and leaves any pages there are alone. */
+  pages?: boolean;
   onProgress?: (done: number, total: number) => void;
   /** Told of each answer of the model: the tools it asked for, and why one was refused. In our words only, with nothing of a document. */
   onReply?: ((reply: AgentReply) => void) | undefined;
@@ -320,13 +322,14 @@ export class VaultAgent {
 
   private async askToTidy(): Promise<void> {
     const { model } = this.o;
-    const chat = model.open(TIDY_SYSTEM, TIDY_TOOLS);
+    const part: Part = { model, ...(this.o.pages ? { system: TIDY_SYSTEM, tools: TIDY_TOOLS, step: "tidy" } : { system: INDEX_SYSTEM, tools: INDEX_TOOLS, step: "index" }), through: [] };
+    const chat = model.open(part.system, part.tools);
     try {
       let next: string | ToolAnswer[] = await this.toTidy();
       for (let turn = 0; turn < MAX_TURNS; turn++) {
         const calls = await this.say(chat, next);
         if (calls.length === 0) break;
-        next = await this.answers(calls, [], { model, system: TIDY_SYSTEM, tools: TIDY_TOOLS, through: [], step: "tidy" });
+        next = await this.answers(calls, [], part);
       }
     } catch (e) {
       // Every page is whole after each change, so what was not tidied waits for the next run.
@@ -351,20 +354,24 @@ export class VaultAgent {
     for (const p of live) for (const [line, now] of await this.overtakenOn(await this.textOfPage(p.id))) old.push(`${p.slug}: ${line}${now ? `\n  What holds now: ${now}` : ""}`);
     const open: string[] = [];
     for (const p of live) for (const { line, reason } of await this.disputedOn(await this.textOfPage(p.id))) if (!this.asked.has(citesOf(line))) open.push(`${p.slug}: ${line}\n  In question: ${reason}`);
-    const start = await this.lastStart();
+    const before = await this.lastStart();
+    // A page is no place to look any more, and the documents it was made from have no line.
+    const start = this.o.pages ? before : before.filter((l) => pageLinksOf(l).length === 0);
+    const beside = start.length < before.length ? await this.ledNowhereNow(start) : [];
     const gone = new Set(this.work.replaced.map((r) => r.docId));
     const used = ((await this.o.source.used?.()) ?? []).filter((f) => !gone.has(f.id));
     const searched = (await this.o.source.searched?.()) ?? [];
     this.unfound = searched.some((s) => !s.found);
     return [
       `Today is ${this.today}.`,
-      `Pages (name | title | id | how long, and from what):\n${pages.join("\n") || "(none)"}`,
+      ...(this.o.pages ? [`Pages (name | title | id | how long, and from what):\n${pages.join("\n") || "(none)"}`] : []),
       `Documents read just now:\n${this.work.read.slice(0, DOCS_NAMED).map((d) => `- ${docLink(d.id, d.title)}`).join("\n")}`,
       ...(used.length ? [`What agents opened most, on how many days of the last month:\n${used.map((f) => `- ${docLink(f.id, f.title)}: ${f.days} days`).join("\n")}`] : []),
       ...(searched.length ? [`What agents searched for, on how many days of the last month:\n${searched.map((s) => `- ${JSON.stringify(s.words)}: ${s.days} days${s.found ? "" : ", and it gave nothing"}`).join("\n")}`] : []),
       ...(this.work.replaced.length ? [`Out of date as a whole, so lead nobody there:\n${this.work.replaced.map((r) => `- ${r.docId}: ${r.reason}`).join("\n")}`] : []),
       ...(old.length ? [`These lines rest on passages that are out of date. Say what holds now instead, in one plain line where the old one stood, from the document that says it:\n${old.slice(0, OLD_NAMED).map((l) => `- ${l}`).join("\n")}`] : []),
       ...(open.length ? [`These lines rest on passages that documents disagree on. Take out each that states the fact in question, and leave one that says something else:\n${open.slice(0, OLD_NAMED).map((l) => `- ${l}`).join("\n")}`] : []),
+      ...(beside.length ? [`The index led to these through pages, which it does not name any more. Give each that someone may look for a line, or a place in one:\n${beside.join("\n")}`] : []),
       ...(start.length ? [`Where to look, as it was:\n${start.join("\n")}`] : []),
     ].join("\n\n");
   }
@@ -454,7 +461,8 @@ export class VaultAgent {
     for (const p of this.pages.values()) if (p.deleted && !went.has(slugIn(p.path))) went.set(slugIn(p.path), null);
     for (const [slug, doc] of Object.entries(this.work.toDocument)) went.set(slug, doc);
     for (const p of this.livePages()) went.delete(p.slug);
-    const leads = (slug: string) => went.get(slug);
+    // Without pages the index leads to documents alone.
+    const leads = (slug: string) => (this.o.pages ? went.get(slug) : null);
     for (const { id, slug, title } of this.livePages()) {
       const text = await this.textOfPage(id);
       const next = relinked(text, leads);
@@ -488,7 +496,7 @@ export class VaultAgent {
     const lines = linesOf(text).map((l) => unmarked(l).trim()).filter(Boolean);
     const live = new Set(this.livePages().map((p) => p.slug));
     const none = missing.map((m) => m.trim()).filter(Boolean);
-    const problem = startProblem(lines, (slug) => live.has(slug), await this.opens(lines.flatMap(docsIn))) ?? missingProblem(none);
+    const problem = startProblem(lines, (slug) => live.has(slug), await this.opens(lines.flatMap(docsIn)), this.o.pages ? START_LINES : INDEX_LINES) ?? missingProblem(none);
     if (problem) throw new Refusal("not where to look", `Nothing was saved. ${problem}`);
     this.work.start = lines;
     // Nobody searched in vain: there is nothing it could rest on.
@@ -496,7 +504,7 @@ export class VaultAgent {
     await this.keep();
     const nowhere = this.askedStart ? [] : await this.ledNowhere(lines);
     this.askedStart = true;
-    if (nowhere.length) throw new Refusal("documents nothing leads to", `The lines were saved, but neither they nor a page leads to these documents:\n${some(nowhere, DOCS_NAMED)}\nAdd the topics someone may look for, the documents of one topic in one line, and call start_page again with all lines. Only what nobody would look for stays out.`);
+    if (nowhere.length) throw new Refusal("documents nothing leads to", `The lines were saved, but ${this.o.pages ? "neither they nor a page leads" : "none of them leads"} to these documents:\n${some(nowhere, DOCS_NAMED)}\nAdd the topics someone may look for, the documents of one topic in one line, and call start_page again with all lines. Only what nobody would look for stays out.`);
     const named = new Set(lines.flatMap(pageLinksOf));
     const left = [...live].filter((slug) => !named.has(slug));
     return `Saved.${left.length ? ` These pages are not named, and are added at the end: ${left.join(", ")}.` : ""}`;
@@ -509,10 +517,34 @@ export class VaultAgent {
     return this.work.read.filter((d) => !led.has(d.id)).map((d) => docLink(d.id, d.title));
   }
 
+  /** The other documents of the vault that no line leads to, folder by folder, as many as are named. */
+  private async ledNowhereNow(lines: readonly string[]): Promise<string[]> {
+    const led = new Set([...lines.flatMap(docsIn), ...this.work.read.map((d) => d.id), ...this.work.replaced.map((r) => r.docId)]);
+    const found: string[] = [];
+    const folders = [""];
+    for (let folder = folders.shift(); folder !== undefined && found.length < DOCS_NAMED; folder = folders.shift()) {
+      let after: string | null = null;
+      do {
+        const part: Awaited<ReturnType<AgentSource["folder"]>> = await this.o.source.folder(folder, after);
+        if (after === null) // Some vaults give a folder's whole path, and some its name.
+        folders.push(...part.folders.map((f) => (folder === "" || f.startsWith(`${folder}/`) ? f : `${folder}/${f}`)));
+        found.push(...part.files.filter((f) => f.kind === "document" && !led.has(f.id)).map((f) => `- ${docLink(f.id, f.title)}`));
+        after = part.next;
+      } while (after !== null && found.length < DOCS_NAMED);
+    }
+    return found.slice(0, DOCS_NAMED);
+  }
+
   /** Check a few changed documents, and bring the pages up to date with them: in one conversation, or in two when each has a model. */
   private async workOn(docs: readonly ChangedDoc[]): Promise<EndedBy> {
     const { model } = this.o;
     const { done } = this.work;
+    // Without pages nothing is left to do for a deleted document: what was found in it goes with it.
+    if (!this.o.pages) {
+      done.push(...docs.filter((d) => d.state === "deleted").map((d) => d.id));
+      docs = docs.filter((d) => d.state === "changed");
+      if (!model.checker) return this.converse(docs, { model, system: CHECK_SYSTEM, tools: CHECK_TOOLS, through: done, step: "check" });
+    }
     if (!model.checker) return this.converse(docs, { model, system: AGENT_SYSTEM, tools: TOOLS, through: done, step: "both" });
     const compared = (this.work.compared ??= []);
     const notes = (this.work.notes ??= []);
@@ -534,6 +566,11 @@ export class VaultAgent {
     await this.keep();
     // One that could not be checked is not done, so the next run gets all of it again.
     const rest = docs.filter((d) => d.state === "deleted" || checked.includes(d.id));
+    if (!this.o.pages) {
+      for (const d of changed) if (checked.includes(d.id)) this.through(d);
+      await this.keep();
+      return end;
+    }
     if (end === "limit") return end;
     return (await this.fewAtATime(rest, { model, system: PAGES_SYSTEM, tools: PAGES_TOOLS, through: done, step: "pages" })) ?? end;
   }
@@ -609,7 +646,7 @@ export class VaultAgent {
   private async opening(docs: readonly ChangedDoc[], { step }: Part): Promise<string> {
     const about = (d: ChangedDoc & { state: "changed" }) => `Document "${d.title}", id ${d.id}, at ${d.path}, changed ${d.updatedAt.slice(0, 10)}\nIt begins: ${JSON.stringify(cut(d.opens, 300))}`;
     const today = `Today is ${this.today}.\n\n`;
-    if (step === "find" || step === "judge") {
+    if (step === "find" || step === "judge" || step === "check") {
       // Of a deleted one there is nothing to compare.
       const changed = docs as readonly (ChangedDoc & { state: "changed" })[];
       if (step === "judge") return `${today}Documents that changed:\n\n${changed.map(about).join("\n\n")}\n\n${await this.toJudge(changed.map((d) => d.id))}`;
@@ -754,7 +791,7 @@ export class VaultAgent {
   }
 
   private async search(query: string, kind: string): Promise<string> {
-    const only = kind === "any" ? null : (kind as "document" | "page");
+    const only = !this.o.pages ? "document" : kind === "any" ? null : (kind as "document" | "page");
     const found = await this.o.source.search(query, only, MOST_FOUND);
     const words = query.toLowerCase().split(/\s+/).filter(Boolean);
     // The vault does not have what this run wrote yet.
@@ -1032,21 +1069,25 @@ export class VaultAgent {
     if (!this.seen.has(id)) throw new Refusal("not read", "You have not read it.");
     if (!had.has(id)) throw new Refusal("read in the same reply", "You asked to read it in this same reply, so you had not seen it yet. Do what it needs, and then call done.");
     if (missed) throw new Refusal("a write in the same reply was refused", "Something else you asked for in this same reply was refused. Read why and put it right. Then call done again.");
-    if (!through.includes(id)) {
-      through.push(id);
-      const doc = docs.find((d) => d.id === id)!;
-      if (through === this.work.done && doc.state === "changed") this.work.read.push({ id, title: doc.title });
-    }
+    if (through === this.work.done) this.through(docs.find((d) => d.id === id)!);
+    else if (!through.includes(id)) through.push(id);
     await this.keep();
     return "Good.";
+  }
+
+  private through(doc: ChangedDoc): void {
+    if (this.work.done.includes(doc.id)) return;
+    this.work.done.push(doc.id);
+    if (doc.state === "changed") this.work.read.push({ id: doc.id, title: doc.title });
   }
 
   // What the vault has, with what this run wrote over it.
 
   private keep = () => this.o.files.write(WORK_FILE, JSON.stringify(this.work));
 
-  /** Every page there is now. `text` only of the ones this run wrote. */
+  /** Every page there is now, for a run that keeps them. `text` only of the ones this run wrote. */
   private livePages(): { id: string; slug: string; title: string; text?: string }[] {
+    if (!this.o.pages) return [];
     const kept = [...this.pages.values()].filter((p) => !p.deleted && !this.work.pages[p.id] && slugIn(p.path) !== START_SLUG).map((p) => ({ id: p.id, slug: slugIn(p.path), title: p.title }));
     return [...kept, ...Object.values(this.work.pages).filter((p) => p.status === "live")];
   }

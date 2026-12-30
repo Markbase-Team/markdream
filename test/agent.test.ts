@@ -22,9 +22,12 @@ describe("the agent", () => {
   let agent: ScriptedAgent;
   /** What a run keeps until it ends. */
   let files: MapMemory;
+  /** Does the vault have pages of the dream's? */
+  let pages: boolean;
   beforeEach(async () => {
     agent = new ScriptedAgent();
     files = new MapMemory();
+    pages = true;
     const keeper = new Keeper();
     keeper.documents.set("d8", { title: "D8", text: "As said." });
     t = { keeper, url: await keeper.open() };
@@ -35,7 +38,7 @@ describe("the agent", () => {
     let cost = 0;
     agent.onUsage = (usage) => void (cost += costOf(usage) ?? Infinity);
     const source = new VaultSource({ url: t.url, key: KEY }, 1);
-    const result = await new VaultAgent({ source, model: agent, files, limit, spent: () => cost, now: () => new Date("2026-12-24T09:00:00.000Z"), ...(onProgress && { onProgress }), onReply }).run();
+    const result = await new VaultAgent({ source, model: agent, files, limit, pages, spent: () => cost, now: () => new Date("2026-12-24T09:00:00.000Z"), ...(onProgress && { onProgress }), onReply }).run();
     return { result, cost: Number(cost.toFixed(6)) };
   };
   /** A new run. */
@@ -702,6 +705,81 @@ describe("the agent", () => {
     assert.deepEqual([r.result.done.length, r.result.failed], [9, []]);
     // Only the last of them was left.
     assert.equal(agent.told.length, 1);
+  });
+
+  describe("with no pages", () => {
+    beforeEach(() => void (pages = false));
+
+    it("reports what disagrees, writes the index, and leaves the pages that are there alone", async () => {
+      doc("d1", "Seats: 5.");
+      doc("d2", "Seats: 9.");
+      t.keeper.changed.push({ id: "d3", state: "deleted" });
+      t.keeper.documents.set("d4", { title: "D4", text: "Beside." });
+      t.keeper.listed = ["d1", "d4", "d8"];
+      t.keeper.pages.set("p1", { title: "Seats", text: `- Seats: 5. [D4](d4): "Beside."${TOO}` }).set("s1", { title: "__index__", text: "## Where to look\n\n- Seats: [[seats]]\n- Said: [D8](d8)" });
+      agent.scripts = [[
+        ({ text }) => {
+          assert.doesNotMatch(text, /page|d3/i);
+          return [["read", { id: "d1" }], ["read", { id: "d2" }], ["search", { query: "Seats" }], ["read", { id: "p1" }], ["write_page", { slug: "x", title: "X", text: "x" }]];
+        },
+        ({ answers }) => {
+          assert.doesNotMatch(answers[2]!.text, /p1/);
+          assert.match(refusal(answers, 3), /no such file/);
+          assert.match(refusal(answers, 4), /no such tool/);
+          return [["report", { a: "d1", b: "d2", verdict: "conflicts", a_quote: "Seats: 5.", b_quote: "Seats: 9.", about: "seats", reason: "Nobody decided." }]];
+        },
+        () => [["done", { document: "d1" }], ["done", { document: "d2" }]],
+      ]];
+      agent.tidies = [[
+        ({ text }) => {
+          assert.doesNotMatch(text, /seats\]\]|Pages \(/);
+          assert.match(text, /led to these through pages[^\n]*\n- \[D4\]\(d4\)\n\nWhere to look, as it was:\n- Said: \[D8\]\(d8\)$/);
+          return [["start_page", { text: "- Seats: [D1](d1)" }]];
+        },
+        ({ answers }) => {
+          assert.match(refusal(answers), /none of them leads to these documents:\n- \[D2\]\(d2\)\n/);
+          return [["start_page", { text: "- Seats: [[seats]]" }], ["start_page", { text: Array(31).fill("- Seats: [D1](d1)").join("\n") }], ["start_page", { text: "- Seats: [D1](d1), [D2](d2)\n- Beside: [D4](d4)" }]];
+        },
+        ({ answers }) => {
+          assert.match(refusal(answers, 0), /no page or document seats/);
+          assert.match(refusal(answers, 1), /At most 30 lines/);
+          assert.equal(answers[2]!.text, "Saved.");
+          return [];
+        },
+      ]];
+      const steps: string[] = [];
+      const r = await run(5, undefined, (reply) => void steps.push(reply.step));
+      assert.deepEqual([...new Set(steps)], ["check", "index"]);
+      assert.deepEqual(r.result.pages, []);
+      assert.equal(r.result.findings.length, 1);
+      assert.deepEqual([...r.result.done].sort(), ["d1", "d2", "d3"]);
+      assert.deepEqual(r.result.start, ["- Seats: [D1](d1), [D2](d2)", "- Beside: [D4](d4)"]);
+    });
+
+    it("drops a line that led to a page or to a document that is gone, without asking the model", async () => {
+      t.keeper.changed.push({ id: "d3", state: "deleted" });
+      t.keeper.pages.set("s1", { title: "__index__", text: "## Where to look\n\n- Seats: [[seats]]\n- Gone: [D3](d3)\n- Said: [D8](d8)" });
+      const r = await run();
+      assert.equal(r.cost, 0);
+      assert.deepEqual([r.result.done, r.result.start], [["d3"], ["- Said: [D8](d8)"]]);
+    });
+
+    it("is through with a document once the judge is, and asks nobody to write", async () => {
+      agent.checker = new ScriptedAgent();
+      agent.checker.checks = true;
+      doc("d1", "Seats: 5.");
+      doc("d2", "Seats: 9.");
+      agent.finds = [[
+        () => [["read", { id: "d1" }], ["read", { id: "d2" }]],
+        () => [["note", { a: "d1", b: "d2", a_quote: "Seats: 5.", b_quote: "Seats: 9.", why: "Seats." }]],
+        () => [["done", { document: "d1" }], ["done", { document: "d2" }]],
+      ]];
+      agent.checker.scripts = [[() => [["report", { a: "d1", b: "d2", verdict: "conflicts", a_quote: "Seats: 5.", b_quote: "Seats: 9.", about: "seats", reason: "Nobody decided." }], ["done", { document: "d1" }], ["done", { document: "d2" }]]]];
+      agent.tidies = [[({ text }) => (assert.match(text, /\[D1\]\(d1\)\n- \[D2\]\(d2\)/), [["start_page", { text: "- Seats: [D1](d1), [D2](d2)" }]])]];
+      const r = await run();
+      assert.deepEqual([r.result.done, r.result.findings.length, r.result.pages, agent.told], [["d1", "d2"], 1, [], []]);
+      assert.deepEqual(r.result.start, ["- Seats: [D1](d1), [D2](d2)"]);
+    });
   });
 
   describe("at the end", () => {

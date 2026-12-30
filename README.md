@@ -79,7 +79,7 @@ npm run markdream -- markbase "Team notes"
 ```
 
 - **You sign in in the browser** the first time. Markbase gives this computer a key, kept in `~/.markdream/keys.json` where only you can read it. `--sign-out` forgets it, and you can revoke it in Markbase under API keys.
-- **What it finds is saved in the vault.** Its pages go in the dream folder. An outdated passage in a document is corrected as a tracked change, which you can accept or reject.
+- **What it finds is saved in the vault.** An outdated passage in a document is corrected as a tracked change, which you can accept or reject, and what only you can decide is marked in the documents that disagree. It writes no topic pages: one index, `__index__`, says where to look for what.
 - **What it reads:** everything but the Private folder in a vault of your own, and only the Knowledge folder in a team's.
 - **Stopped or cut off,** it loses nothing. Ctrl+C saves what it was through with. After a crash, run it again within a day and it goes on where it was. Until a run is saved, its work is in `~/.markdream/runs/`, and it is deleted then.
 
@@ -133,7 +133,7 @@ The same memory without an agent: code decides what is read, and a model does ea
 
 ## A vault over HTTP
 
-`VaultAgent` works the same on a vault that is somewhere else. `VaultSource` reads it, from whoever answers these calls, as Markbase does. The agent changes nothing there: it returns the pages it wrote and the disagreements it found, for the vault to save.
+`VaultAgent` works the same on a vault that is somewhere else. It keeps topic pages only when asked (`pages: true`). `VaultSource` reads it, from whoever answers these calls, as Markbase does. The agent changes nothing there: it returns the pages it wrote and the disagreements it found, for the vault to save.
 
 It asks with `Authorization: Bearer <key>`. A list gives `next`, which is `null` at its end; ask again with `?after=<next>` for the rest.
 

@@ -105,7 +105,7 @@ export class FolderVault implements AgentSource {
   /** Let an agent read what changed, and save what it found. One that is stopped or cut off saves what it was through with, now or at the start of the next. */
   async dream(options: Omit<AgentOptions, "source" | "files" | "now">): Promise<FolderRun> {
     const files = new FolderMemory(join(this.files.root, RUN));
-    const run = (source: AgentSource) => new VaultAgent({ ...options, source, files, now: this.now }).run();
+    const run = (source: AgentSource) => new VaultAgent({ pages: true, ...options, source, files, now: this.now }).run();
     // With nothing changed no model is asked: it gives what it did before.
     const kept = () => run(withNothingChanged(this));
     await this.open();
