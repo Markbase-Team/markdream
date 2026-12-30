@@ -11,7 +11,7 @@ import type { AgentChat, AgentModel, MemoryDir, ToolAnswer, ToolCall, ToolSpec }
 import { ModelAnswerError } from "../models/anthropic.ts";
 import { schemaProblem } from "../schema.ts";
 import { SourceRefusal, type FileEntry, type AgentSource, type OpenFinding, type PageEntry, type SourceFile, type TemplateEntry } from "../sources/vault.ts";
-import type { Disagreement, Finding } from "../types.ts";
+import type { Disagreement, DisagreementSide, Finding } from "../types.ts";
 import { AGENT_SYSTEM, CHECK_SYSTEM, CHECK_TOOLS, INDEX_SYSTEM, INDEX_TOOLS, FILL_SYSTEM, FILL_TOOLS, FIND_SYSTEM, FIND_TOOLS, JUDGE_SYSTEM, JUDGE_TOOLS, PAGES_SYSTEM, PAGES_TOOLS, TIDY_SYSTEM, TIDY_TOOLS, TOOLS } from "./prompt.ts";
 import { changedLines, docLink, docsIn, growsTooLong, INDEX_LINES, isTooLong, lostWithout, lostWithoutPerson, linesForAll, missingProblem, pageLinksOf, overtakenLines, PAGE_LINES, problemsOf, relinked, sourcesOf, staleLines, startNow, startProblem, uncitedLines, unmarked, rewritten, START_LINES, withoutNotes, type CitedTexts, type LeadsTo } from "./rules.ts";
 import { fileOf as assembled, filledIn, headOf, sectionProblem, templateOf, type Template } from "./template.ts";
@@ -126,6 +126,8 @@ const AROUND = 700;
 const DOCS_NAMED = 200;
 /** Lines that are out of date named then. */
 const OLD_NAMED = 40;
+/** The part of what a run may spend that is kept for the index: without it nobody finds what the rest was read for. */
+const INDEX_SHARE = 0.15;
 /** A vault's index, which agents read first, for the vaults that keep it as a page. Code writes it, so the model has no page of this name. */
 export const START_SLUG = "__index__";
 /** And the heading its lines are under. What is above it is the vault's own. */
@@ -144,6 +146,15 @@ const LANES = 8;
 /** Do two reports speak of one line of each document? A model may quote a little more of it the second time. */
 const isSamePlace = (a: Disagreement, b: Disagreement) =>
   a.kind === b.kind && a.sides.every((s) => b.sides.some((t) => t.docId === s.docId && t.role === s.role && t.anchor.line === s.anchor.line && overlap(s.anchor, t.anchor)));
+
+/** It without the places that `own` is about. */
+const withoutPlace = (d: Disagreement, own: DisagreementSide): Disagreement => ({
+  ...d,
+  sides: d.sides.map(({ also, ...side }) => {
+    const left = side.role === "outdated" && side.docId === own.docId ? also?.filter((p) => !overlap(p, own.anchor)) : also;
+    return { ...side, ...(left?.length && { also: left }) };
+  }),
+});
 
 /** Two passages that may not both be right, for the judge. */
 interface Note {
@@ -286,6 +297,10 @@ export class VaultAgent {
   private persons = new Set<string>();
   /** What was spent when the few documents at hand were begun, and the most that any few needed to be left. */
   private began = 0;
+  /** What may be spent for now: the index gets its part, however many documents there are. */
+  private most: number;
+  /** Changed documents this run had no money left to read. */
+  private later: FileEntry[] = [];
   private needed = 0;
   /** The documents that changed: what the pages say from them may change too. */
   private changed = new Set<string>();
@@ -302,6 +317,7 @@ export class VaultAgent {
 
   constructor(options: AgentOptions) {
     this.o = options;
+    this.most = options.pages ? options.limit : options.limit * (1 - INDEX_SHARE);
     this.today = (options.now?.() ?? new Date()).toISOString().slice(0, 10);
   }
 
@@ -316,6 +332,10 @@ export class VaultAgent {
     let endedBy: EndedBy = null;
     for await (const part of this.o.source.changes()) {
       const left = part.filter((f) => !past.has(f.id));
+      if (endedBy) {
+        this.later.push(...left.flatMap((f) => (f.state === "changed" && f.kind === "document" ? [f] : [])));
+        continue;
+      }
       total += left.length;
       for (const f of part) this.changed.add(f.id);
       this.news ||= part.some((f) => f.state !== "refused");
@@ -327,7 +347,7 @@ export class VaultAgent {
         if (this.o.stopping?.()) throw new StoppedError("The agent was stopped between two documents.");
         // What is cut off partway is paid for again by the next run, so a few that will not fit are left to it.
         this.began = this.o.spent();
-        if (this.began + this.needed > this.o.limit) {
+        if (this.began + this.needed > this.most) {
           endedBy = "limit";
           break;
         }
@@ -337,10 +357,15 @@ export class VaultAgent {
         if (end === "limit" || failures === MAX_FAILED) endedBy = end;
       }
       this.o.onProgress?.(through(), total);
-      if (endedBy) break;
+      if (!endedBy) continue;
+      if (this.o.pages || endedBy !== "limit") break;
+      // The index says where these are, though not what they hold.
+      const finished = new Set(this.work.done);
+      this.later.push(...docs.filter((d): d is ChangedDoc & { state: "changed" } => d.state === "changed" && !finished.has(d.id)));
     }
+    this.most = this.o.limit;
     if (!this.o.source.over) {
-      await this.tidy(endedBy === null);
+      await this.tidy(endedBy === null || (!this.o.pages && endedBy === "limit"));
       if (endedBy === null) endedBy = await this.fillAll();
     }
     const { found, settled, replaced, done, failed, start, missing } = this.work;
@@ -531,6 +556,7 @@ export class VaultAgent {
       `Today is ${this.today}.`,
       ...(this.o.pages ? [`Pages (name | title | id | how long, and from what):\n${pages.join("\n") || "(none)"}`] : []),
       `Documents read just now:\n${this.work.read.slice(0, DOCS_NAMED).map((d) => `- ${docLink(d.id, d.title)}`).join("\n")}`,
+      ...(this.later.length ? [`Not read yet:\n${this.later.slice(0, DOCS_NAMED).map((d) => `- ${docLink(d.id, d.title)} begins: ${JSON.stringify(cut(d.opens, 120))}`).join("\n")}`] : []),
       ...(used.length ? [`What agents opened most, on how many days of the last month:\n${used.map((f) => `- ${docLink(f.id, f.title)}: ${f.days} days`).join("\n")}`] : []),
       ...(searched.length ? [`What agents searched for, on how many days of the last month:\n${searched.map((s) => `- ${JSON.stringify(s.words)}: ${s.days} days${s.found ? "" : ", and it gave nothing"}`).join("\n")}`] : []),
       ...(this.work.replaced.length ? [`Out of date as a whole, so lead nobody there:\n${this.work.replaced.map((r) => `- ${r.docId}: ${r.reason}`).join("\n")}`] : []),
@@ -802,7 +828,7 @@ export class VaultAgent {
   private async say(chat: AgentChat, next: string | ToolAnswer[]): Promise<ToolCall[]> {
     const most = chat.atMost(next);
     if (most === null) throw new AgentError("What this model costs is not known here, so its spending cannot be limited.");
-    if (this.o.spent() + most > this.o.limit) throw new LimitReached();
+    if (this.o.spent() + most > this.most) throw new LimitReached();
     this.needed = Math.max(this.needed, this.o.spent() + most - this.began);
     return chat.send(next);
   }
@@ -1200,10 +1226,13 @@ export class VaultAgent {
     // One thing that is wrong in many documents is one thing to a person, so it is said in the same words of each.
     if (about) raw.how = this.work.about[about] ??= raw.how;
     const found = withAcceptance(raw, new Map([docA, docB].map((d) => [d.id, d])));
-    this.work.found = [...this.work.found.filter((d) => d.id !== found.id && !isSamePlace(d, found)), found];
+    // A passage that has a report of its own is no longer one more place of another.
+    const own = found.sides.find((s) => s.role === "outdated");
+    const rest = this.work.found.filter((d) => d.id !== found.id && !isSamePlace(d, found));
+    this.work.found = [...rest.map((d) => (own ? withoutPlace(d, own) : d)), found];
     await this.keep();
     const unsafe = raw.sides.filter((s, i) => s.role !== "cause" && s.correction === undefined && (input[i === 0 ? "a_correction" : "b_correction"] as string).trim());
-    return `Saved.${unsafe.map((s) => ` The correction of ${JSON.stringify(s.title)} was left out: its quote must be there once, word for word, and it may bring in no number that the other document does not have. A person will word it.`).join("")}${this.mostlyOld(found)}`;
+    return `Saved.${unsafe.map((s) => ` The correction of ${JSON.stringify(s.title)} was left out: its quote must be there once, word for word, and it may bring in no number that the other document does not have. A person will word it.`).join("")}${own?.also ? ` These say the same in ${own.docId} and have no correction, so it would contradict itself once this one is accepted. Report each on its own, with the same about and its own correction, unless no new wording puts it right:\n${some(own.also.map((p) => p.exact), 10)}\n` : ""}${this.mostlyOld(found)}`;
   }
 
   /** Asked once a document has several things out of date: is it all of it? A person reads one mark sooner than a list. */

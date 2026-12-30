@@ -710,6 +710,40 @@ describe("the agent", () => {
   describe("with no pages", () => {
     beforeEach(() => void (pages = false));
 
+    it("writes the index though its money ran out, and says where the documents are that it did not read", async () => {
+      for (let i = 0; i < 30; i++) doc(`d${i}`, `x${i}`);
+      t.keeper.changed.push({ id: "gone", state: "deleted" });
+      agent.tokens = 100_000;
+      agent.tidies = [[() => [["start_page", { text: "- Read: [D0](d0)\n- Not yet: [D29](d29)" }]]]];
+      // A dollar a request, two for eight documents: a second eight would leave nothing for the index.
+      const r = await run(3.5);
+      assert.deepEqual([r.result.endedBy, r.result.done.length, r.cost], ["limit", 8, 4]);
+      assert.deepEqual(r.result.start, ["- Read: [D0](d0)", "- Not yet: [D29](d29)"]);
+      const [told] = agent.toldToTidy[0]!;
+      assert.match(told!, /Not read yet:\n- \[D8\]\(d8\) begins: "x8"\n[^]*- \[D29\]\(d29\) begins: "x29"/);
+      assert.doesNotMatch(told!, /gone/);
+    });
+
+    it("asks for a correction of each place that says the same", async () => {
+      doc("d1", "Files are shared at once.\n\nA teammate sees a file at once.\n\nSaved is shared.");
+      doc("d2", "New files are private.");
+      const old = (a_quote: string, a_correction: string, a_also: string[] = []): Ask => ["report", { a: "d1", b: "d2", verdict: "a_outdated", a_quote, b_quote: "New files are private.", about: "new files", reason: "They are private now.", a_correction, a_also }];
+      agent.scripts = [[
+        () => [["read", { id: "d1" }], ["read", { id: "d2" }]],
+        () => [old("Files are shared at once.", "Files are private at first.", ["A teammate sees a file at once.", "Saved is shared."])],
+        ({ text }) => {
+          assert.match(text, /These say the same in d1 and have no correction[^]*- A teammate sees a file at once\.\n- Saved is shared\./);
+          return [old("A teammate sees a file at once.", "A teammate sees a file once you share it.")];
+        },
+        ({ text }) => (assert.doesNotMatch(text, /say the same/), [["done", { document: "d1" }], ["done", { document: "d2" }]]),
+      ]];
+      const { result } = await run();
+      assert.deepEqual(result.findings.map((f) => f.targets.map((x) => [x.anchor!.exact, x.newText])), [
+        [["Files are shared at once.", "Files are private at first."], ["Saved is shared.", undefined]],
+        [["A teammate sees a file at once.", "A teammate sees a file once you share it."]],
+      ]);
+    });
+
     it("reports what disagrees, writes the index, and leaves the pages that are there alone", async () => {
       doc("d1", "Seats: 5.");
       doc("d2", "Seats: 9.");
