@@ -151,12 +151,12 @@ describe("a Markbase account", () => {
 
 describe("the dream of a vault in Markbase, done by its owner", () => {
   let agent: ScriptedAgent;
-  const dream = (scripts: Turn[][] = [], stopping = () => false) => {
+  const dream = (scripts: Turn[][] = [], stopping = () => false, onOffline?: () => void) => {
     let spent = 0;
     agent = new ScriptedAgent();
     agent.scripts = scripts;
     agent.onUsage = () => void (spent += 0.01);
-    return dreamOwnVault({ markbase: new Markbase(there.base, "k"), vault: VAULT, folder, retryMs: 1, model: agent, limit: 5, spent: () => spent, stopping });
+    return dreamOwnVault({ markbase: new Markbase(there.base, "k"), vault: VAULT, folder, retryMs: 1, offlineMs: 0, ...(onOffline && { onOffline }), model: agent, limit: 5, spent: () => spent, stopping });
   };
   const add = (...ids: string[]) => {
     for (const id of ids) {
@@ -213,6 +213,18 @@ describe("the dream of a vault in Markbase, done by its owner", () => {
     const next = await dream();
     assert.equal(there.runs, 3);
     assert.equal(next.result.done.length, 10);
+  });
+
+  it("waits when the connection is lost, and goes on by itself with what it had", async () => {
+    add("a");
+    const lost = (message: string, cause?: Error): Turn[] => [() => { throw new Error(message, { cause }); }];
+    const told: string[] = [];
+    const r = await dream([lost("API Error: Connection refused (ECONNREFUSED)"), lost("fetch failed", new Error("getaddrinfo ENOTFOUND x"))], undefined, () => void told.push("lost"));
+    assert.deepEqual([there.runs, told.length, r.result.done], [1, 2, ["a"]]);
+    // Not for ever.
+    add("b");
+    await assert.rejects(dream(Array.from({ length: 9 }, () => lost("Connection error.")), undefined, () => void told.push("again")), /Connection error/);
+    assert.equal(told.filter((t) => t === "again").length, 8);
   });
 
   it("does not take a vault that cannot be reached for one that ended the run", async () => {

@@ -14,7 +14,7 @@ import { SourceRefusal, type FileEntry, type AgentSource, type OpenFinding, type
 import type { Disagreement, DisagreementSide, Finding } from "../types.ts";
 import { AGENT_SYSTEM, CHECK_SYSTEM, CHECK_TOOLS, INDEX_SYSTEM, INDEX_TOOLS, FILL_SYSTEM, FILL_TOOLS, FIND_SYSTEM, FIND_TOOLS, JUDGE_SYSTEM, JUDGE_TOOLS, PAGES_SYSTEM, PAGES_TOOLS, TIDY_SYSTEM, TIDY_TOOLS, TOOLS } from "./prompt.ts";
 import { changedLines, docLink, docsIn, growsTooLong, INDEX_LINES, isTooLong, lostWithout, lostWithoutPerson, linesForAll, missingProblem, pageLinksOf, overtakenLines, PAGE_LINES, problemsOf, relinked, sourcesOf, staleLines, startNow, startProblem, uncitedLines, unmarked, rewritten, START_LINES, withoutNotes, type CitedTexts, type LeadsTo } from "./rules.ts";
-import { fileOf as assembled, filledIn, headOf, sectionProblem, templateOf, type Template } from "./template.ts";
+import { asBullets, fileOf as assembled, filledIn, headOf, sectionProblem, templateOf, type Template } from "./template.ts";
 
 // The dream as an agent. It is told which documents changed, looks at what it
 // chooses, and writes its pages and what it found into the run. It changes
@@ -443,11 +443,13 @@ export class VaultAgent {
   private async fill(entry: TemplateEntry): Promise<EndedBy> {
     this.forget();
     const template = templateOf(entry.text);
-    const { sections, others } = filledIn(template, this.work.filled?.[entry.id]?.text ?? entry.filled ?? "");
+    const { sections: before, others } = filledIn(template, this.work.filled?.[entry.id]?.text ?? entry.filled ?? "");
+    const sections = before.map(asBullets);
     this.filling = { entry, template, was: sections, now: [...sections], others };
     for (const line of uncitedLines([...sections, others].join("\n"))) this.persons.add(line);
     const part: Part = { model: this.o.model, system: FILL_SYSTEM, tools: FILL_TOOLS, through: [], step: "fill" };
     const chat = part.model.open(part.system, part.tools);
+    let whole = false;
     try {
       let next: string | ToolAnswer[] = await this.toFill(this.filling);
       let reminded = entry.filled !== null && !entry.changed;
@@ -457,15 +459,17 @@ export class VaultAgent {
           next = await this.answers(calls, [], part);
           continue;
         }
-        const empty = template.sections.flatMap((s, i) => (s.open && !this.filling!.now[i] ? [i + 1] : []));
-        if (reminded || empty.length === 0) break;
+        if (reminded) break;
         reminded = true;
-        next = `Nothing is written for section ${empty.join(", ")}. Search once more, under other names, and call fill where a document does say something. When none does, answer with no tool.`;
+        const empty = template.sections.flatMap((s, i) => (s.open && !this.filling!.now[i] ? [i + 1] : []));
+        whole = empty.length === 0;
+        next = `${empty.length ? `Nothing is written for section ${empty.join(", ")}. ` : ""}Search once more, under other names and in the other languages of the documents, for what the sections ask for and the file does not say yet. Call fill where a document does say something, with the lines that are there. When there is nothing more, answer with no tool.`;
       }
       await this.keepFilled();
       return null;
     } catch (e) {
-      if (e instanceof LimitReached) return "limit";
+      // Every section says something, so what it had no money for was only the second look.
+      if (e instanceof LimitReached) return whole ? null : "limit";
       if (!(e instanceof ModelAnswerError)) throw e;
       return "model";
     } finally {
@@ -502,7 +506,7 @@ export class VaultAgent {
     const { entry, template, was, now } = this.filling!;
     const at = number - 1;
     if (!template.sections[at]?.open) throw new Refusal("no such section", "There is no section of this number to write.");
-    const body = withoutNotes(given).trim();
+    const body = asBullets(withoutNotes(given));
     const wrong = sectionProblem(body, template.most);
     if (wrong) throw new Refusal("not a section", `Nothing was saved. ${wrong}`);
     const textsOf = await this.textsFor(`${body}\n${was[at]!}`);
@@ -511,6 +515,7 @@ export class VaultAgent {
     const problems = problemsOf(placed, was[at]!, this.persons, textsOf);
     if (problems.length) throw new Refusal(countOf(problems.map((p) => p.why)), `Nothing was saved.\n${some(problems.map((p) => p.text), 10)}`);
     await this.refuseInQuestion(placed, lineKeys(was[at]!));
+    await this.refuseOutOfDate(placed);
     // Nor does a full section keep out what is new.
     const had = lineKeys(was[at]!);
     const fresh = linesOf(body).map(lineKey).filter((l) => l && !had.has(l));
@@ -1111,6 +1116,20 @@ export class VaultAgent {
       const [all, part] = [lines(true), lines(false)];
       throw new Refusal("fact in question", `Nothing was saved. Documents disagree on what these lines rest on, and nothing says which one stands.${all ? `\nLeave these out, or cite only the part of the passage that is not in question:\n${all}` : ""}${part ? `\nThese cite a passage that says several things, and only one of them is in question. Leave out a line that states that one. Every other line holds: keep it, and send it again word for word:\n${part}` : ""}`);
     }
+  }
+
+  /** No line says now what was found to be out of date, in this run or before it. */
+  private async refuseOutOfDate(body: string): Promise<void> {
+    const { whole, onIt } = await this.outOfDate(body);
+    const old = currentLines(body).flatMap((line) => {
+      const cites = citationsOf(line);
+      const gone = cites.find((c) => whole.has(c.docId));
+      if (gone) return [`${lineKey(line)} All of ${gone.docId} is out of date.`];
+      const passages = cites.map(onIt);
+      const now = passages.find((p) => p?.now)?.now;
+      return cites.length > 0 && passages.every(Boolean) ? [`${lineKey(line)}${now ? ` What holds now: ${now}` : ""}`] : [];
+    });
+    if (old.length) throw new Refusal("out of date", `Nothing was saved. These lines rest on what is out of date. Say what holds now from a document that says it, or leave them out, and send the other lines again word for word:\n${some(old, 10)}`);
   }
 
   /** With a note above each line that rests on a change nobody has accepted yet. */

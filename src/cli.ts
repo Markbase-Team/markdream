@@ -214,7 +214,7 @@ async function markbaseDream(agent: MakeAgent, base: string, name: string | unde
   });
   const vault = vaultNamed(vaults, name);
   console.log(`Dreaming over ${vault.name}. Stop it with Ctrl+C: what it has done by then is saved.`);
-  const { result, cost, saved } = await dreamOwnVault({ ...running(agent, limit), markbase, vault, folder: join(HOME, "runs") });
+  const { result, cost, saved } = await dreamOwnVault({ ...running(agent, limit), markbase, vault, folder: join(HOME, "runs"), onOffline: () => console.error("The connection was lost. What is done is kept, and it goes on when the connection is back.") });
   for (const f of result.failed) console.error(`${f.id}: ${f.error}`);
   sayWhyItEnded(result, limit);
   if (result.done.length + result.failed.length === 0 && !result.endedBy) console.log("Nothing changed since the last dream.");

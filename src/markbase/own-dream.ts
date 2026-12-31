@@ -1,5 +1,6 @@
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { AgentError, VaultAgent, WORK_FILE, type AgentOptions, type AgentResult } from "../agent/agent.ts";
 import { FolderMemory } from "../dream/memory-dir.ts";
 import { StoppedError } from "../pool.ts";
@@ -30,6 +31,10 @@ export interface OwnDreamOptions extends Omit<AgentOptions, "source" | "files"> 
   folder: string;
   /** Milliseconds before Markbase is asked again when it does not answer. */
   retryMs?: number;
+  /** Milliseconds before the first try to go on after the connection was lost. Each wait is twice the last. Defaults to 15 seconds, and about an hour in all. */
+  offlineMs?: number;
+  /** Told that the connection was lost, and that it goes on by itself. */
+  onOffline?: () => void;
 }
 
 export interface OwnDream {
@@ -48,6 +53,14 @@ interface Going {
 }
 
 const RUN_FILE = "run.json";
+/** Tries to go on after the connection was lost, without a document done in between. */
+const OFFLINE_TRIES = 8;
+
+/** Whether an error says that this computer reached nobody, as one that slept does, and not that somebody refused. */
+export function isOffline(error: Error): boolean {
+  const cause = error.cause instanceof Error ? ` ${error.cause.message}` : "";
+  return /\b(?:ECONNREFUSED|ECONNRESET|ENOTFOUND|ENETDOWN|ENETUNREACH|EHOSTUNREACH|ETIMEDOUT|EAI_AGAIN)\b|Connection error|Unable to connect|could not be reached/i.test(error.message + cause);
+}
 
 /** The person's account and the vaults they own. They sign in when this computer has no key for it, or one that was revoked. */
 export async function connect(keys: Keys, options: SignInOptions): Promise<{ markbase: Markbase; vaults: OwnedVault[] }> {
@@ -87,7 +100,7 @@ export function vaultNamed(vaults: readonly OwnedVault[], name: string | undefin
 }
 
 /** Run a vault's dream here, and hand in what it found. One that is stopped hands in what it was through with. */
-export async function dreamOwnVault({ markbase, vault, folder, retryMs = 1000, spent, ...options }: OwnDreamOptions): Promise<OwnDream> {
+export async function dreamOwnVault({ markbase, vault, folder, retryMs = 1000, offlineMs = 15_000, onOffline, spent, ...options }: OwnDreamOptions): Promise<OwnDream> {
   const root = join(folder, vault.id);
   // It holds what the documents say, for as long as the run goes on.
   await mkdir(root, { recursive: true, mode: 0o700 });
@@ -98,7 +111,21 @@ export async function dreamOwnVault({ markbase, vault, folder, retryMs = 1000, s
   const going = (await goOn(files, retryMs)) ?? (await start(markbase, vault, files));
   const source = new VaultSource(going.source, retryMs);
   const keepSpent = () => files.write(RUN_FILE, JSON.stringify({ ...going, spent: going.spent + spent() }));
-  const run = (over: AgentSource) => new VaultAgent({ ...options, spent, source: over, files }).run();
+  // What it is through with is in its files, so a try begins where the last one was cut off.
+  const run = async (over: AgentSource): Promise<AgentResult> => {
+    for (let tries = 0, kept = await files.read(WORK_FILE); ; tries++) {
+      try {
+        return await new VaultAgent({ ...options, spent, source: over, files }).run();
+      } catch (error) {
+        const now = await files.read(WORK_FILE);
+        if (now !== kept) [tries, kept] = [0, now];
+        if (!isOffline(error as Error) || tries === OFFLINE_TRIES || options.stopping?.()) throw error;
+        await keepSpent();
+        onOffline?.();
+        await sleep(offlineMs * 2 ** tries);
+      }
+    }
+  };
   let result: AgentResult;
   try {
     result = await run(source).catch((error: Error) => {

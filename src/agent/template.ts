@@ -110,6 +110,20 @@ export function fileOf(template: Template, sections: readonly string[], others: 
   return [...parts, others].filter(Boolean).join("\n\n");
 }
 
+/** What a model says of its own about a line under it. Code writes that note, so that it goes when it is no longer so. */
+const OWN_NOTE = /^\s*(?:[-*]\s+)?>\s*(?:\*\*)?note\b/i;
+const BULLETS = /^(\s*)(?:[-*+]\s+)+/;
+const NUMBERED = /^\s*\d+[.)]\s/;
+
+/** Every line with a source as one bullet, whatever a model put before it: without them, lines run together where the file is read. A person's lines stay as they are. */
+export function asBullets(text: string): string {
+  return linesOf(text).flatMap((line) => {
+    if (OWN_NOTE.test(line)) return [];
+    if (citationsOf(line).length === 0 || HEADING.test(line) || NUMBERED.test(line)) return [line];
+    return [BULLETS.test(line) ? line.replace(BULLETS, "$1- ") : `- ${line.trim()}`];
+  }).join("\n").trim();
+}
+
 /** Why a section may not say this whatever it cites, or null. */
 export function sectionProblem(text: string, most: number): string | null {
   const lines = linesOf(text).filter((l) => l.trim());

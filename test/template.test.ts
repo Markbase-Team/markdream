@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { VaultAgent, type AgentResult } from "../src/agent/agent.ts";
-import { fileOf, filledIn, headOf, sectionProblem, SECTION_LINES, templateOf } from "../src/agent/template.ts";
+import { asBullets, fileOf, filledIn, headOf, sectionProblem, SECTION_LINES, templateOf } from "../src/agent/template.ts";
 import { MapMemory } from "../src/dream/memory-dir.ts";
 import { ModelAnswerError } from "../src/models/anthropic.ts";
 import { costOf } from "../src/models/prices.ts";
@@ -84,6 +84,13 @@ describe("a template", () => {
     const most = (lines: string) => templateOf(`---\nlines: ${lines}\n---\n## A`).most;
     assert.deepEqual([most("60"), most("5000"), most("0"), most("many"), templateOf("## A").most], [60, 100, 12, 12, 12]);
     assert.equal(templateOf("---\nlines: 60\n---\n## A").head, "");
+  });
+});
+
+describe("the lines of a section", () => {
+  it("are one bullet each, without a note of the model's own, and a person's stay as they are", () => {
+    const cite = '[D1](d1): "x"';
+    assert.equal(asBullets(`> Note: not accepted yet, ${cite}\nA. ${cite}\n- - B. ${cite}\n* C. ${cite}\n  - D. ${cite}\n1. E. ${cite}\n\nMine.\n> My note`), `- A. ${cite}\n- B. ${cite}\n- C. ${cite}\n  - D. ${cite}\n1. E. ${cite}\n\nMine.\n> My note`);
   });
 });
 
@@ -229,6 +236,25 @@ describe("filling in a file", () => {
     assert.match(told!, /documents disagree on\.[^\n]*\n- - Pro is 40[^\n]*\n {2}In question: Who pays\?/);
     assert.match(said[0]!, /do not say this any more\. Correct these lines/);
     assert.equal(r.filled.length, 1);
+  });
+
+  it("saves no line that rests on what is out of date, and looks a second time when every section says something", async () => {
+    doc("d1", "Team costs 20 dollars.\n\nPro costs 40 dollars.");
+    doc("d2", "Team costs 25 dollars.");
+    doc("d3", "All of it.");
+    keeper.findings.set("d1", [
+      { id: "f1", reason: "It was raised.", quote: "Team costs 20 dollars.", other: { id: "d2", quote: "Team costs 25 dollars." }, newer: "other" },
+      { id: "f2", reason: "It was dropped.", quote: "Pro costs 40 dollars.", other: { id: "gone", quote: "No Pro." }, newer: "other" },
+    ]);
+    keeper.findings.set("d3", [{ id: "f3", reason: "It is old.", quote: "", other: { id: "d2", quote: "Team costs 25 dollars." }, newer: "other" }]);
+    keeper.templates = [template("t1", { text: "## Plans\nThe price of each." })];
+    const now = 'Team is 25 dollars. [D2](d2): "Team costs 25 dollars."';
+    const said: string[] = [];
+    agent.fills = [[fills(1, `${TEAM}\n${PRO}\n- Whole. [D3](d3): "All of it."`), ({ text }) => (said.push(text), [["fill", { section: 1, text: now }]]), () => [], heard(said)]];
+    const r = await run();
+    assert.match(said[0]!, /Nothing was saved[^]*Team is 20[^\n]*What holds now: It was raised\.[^]*Pro is 40[^\n]*"\n[^]*All of d3 is out of date\./);
+    assert.match(said[1]!, /^Search once more, under other names/);
+    assert.equal(r.filled[0]!.text, `## Plans\n\n- ${now}`);
   });
 
   it("leaves a file for the next run at its limit, and one the model would not write", async () => {
